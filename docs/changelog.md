@@ -2,6 +2,48 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Filter-header anchors run to 6476005 and the block table gains 6475000 for 260
+  entries. All 647 filter multiples and all 259 block heights both tables held
+  are byte-identical, so only the filter tip entry moves.
+
+### Fixed
+
+- One `kwd` drain was bounded in reads and not in the assembly of a message.
+  `SO_RCVTIMEO` bounds one read, and the drain's deadline was looked at after
+  each whole message, so a peer announcing a megabyte and then sending it a byte
+  every 50ms kept every read inside the 100ms timeout, never finished the
+  message, and held the accept loop for the 120 seconds `kw_peer_recv` allows:
+  116 seconds measured, in front of a `cfheaders` request answered out of the
+  local cache. 0.6.0 fixed the peer that stops and not the peer that never
+  stops. `kw_peer_recv_within` takes the budget its caller can afford and comes
+  back with the bytes kept for the next pass.
+- A pong written to a peer that had stopped reading blocked for the send timeout
+  the peer was dialled with, and the result was not looked at, so a peer sending
+  pings faster than that paid fifteen seconds twice on every drain and was never
+  dropped: 30.2 seconds on every request, for as long as it cared to keep it up.
+  The drain writes under the same short timeout it reads under, and a pong that
+  cannot be written closes the connection, since the write may have left part of
+  a message on the wire.
+
+- One node that was connected and not answering cost `kwd` fifteen seconds on
+  every outpoint request. Every configured node is asked for headers at the
+  start of each one, and a node that answered nothing was neither dropped nor
+  remembered, so the timeout was paid again every time, with the right answer
+  every time. A `kwd` given a second node for a second opinion stopped answering
+  inside payment-channel's three seconds whenever either node hung, which a
+  `kwd` with one node does only when that one does. A peer that runs out its
+  read timeout is dropped now and dialled again by the idle loop, so only the
+  request that discovers it pays.
+- `kw_peer_connect` set `SO_RCVTIMEO` and `SO_SNDTIMEO` after `connect()` had
+  returned, so `timeout_sec` bounded reading from a peer and not reaching one. A
+  blocking connect to an address that neither answers nor refuses waits out the
+  kernel's retries, which cost one request 133 seconds where the node's machine
+  was off. It connects non-blocking and polls for the same budget: 6ms in the
+  same case.
+
+
 ## [0.6.0] - 2026-11-27
 
 Work earned and then given back, in four places. A late filter answer dropped
