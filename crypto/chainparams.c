@@ -276,6 +276,7 @@ static const kw_checkpoint KW_DOGE_MAINNET_CHECKPOINTS[] = {
     { 6400000, "d9248a55b06dfa46841ae7fdff2d918c5c1d1434eaa60ba9cca27455903dd393" },
     { 6425000, "8d64c0345b4b8f582f66afe354a2fb579231d0b31ab4892b5612ef03df1b8381" },
     { 6450000, "9baa9aeb8529c807e6d43863535f6497a1a253beccb9b875a804b788c0108b48" },
+    { 6475000, "2e9b609495a531e2e7682c267161bf7ad41e4458aea91b0a95ba56b85789573f" },
 };
 
 /* Basic-filter (BIP158) header anchors, every 10000 blocks and then the tip the
@@ -937,7 +938,7 @@ static const kw_cfcheckpoint KW_DOGE_MAINNET_CFCHECKPOINTS[] = {
     { 6450000, "685d8ea2ddaa8b2a9ef7660af79e36188e04f7d8543c96047598386081249a4e" },
     { 6460000, "a7e3cebf43f654ab503c17fb57810493967cc8ee228680fa58247f994684df30" },
     { 6470000, "f20a0ab26490d92f33686b96eca6f7b2d286f3316b5ec98a6fd798ac3e341d0e" },
-    { 6474774, "ca2db52c195bd45118c192d8684ff7cde48a59190359c75d00d2ece5ab636ed0" },
+    { 6476005, "c31ff4d2086ec8215d33c3094bf434cf34918a04dd213713444d1185cf7b98cc" },
 };
 
 const kw_chainparams KW_DOGE_MAINNET = {
