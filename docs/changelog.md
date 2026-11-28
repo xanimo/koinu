@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-11-28
+
+What a node that hangs costs, bounded. 0.6.0 bounded a drain against a peer that
+stops sending and left the peer that never stops holding it for two minutes, and
+a node that is connected and answering nothing was asked again, and waited for,
+on every request.
+
 ### Changed
 
 - Filter-header anchors run to 6476005 and the block table gains 6475000 for 260
@@ -43,6 +50,8 @@
   was off. It connects non-blocking and polls for the same budget: 6ms in the
   same case.
 
+
+**Full Changelog**: https://github.com/xanimo/koinu/compare/v0.6.0...v0.6.1
 
 ## [0.6.0] - 2026-11-27
 
