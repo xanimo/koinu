@@ -618,6 +618,7 @@ check: $(TESTS) kw kwd kwui test/fakenode test/cfstub test/stallrelay test/mkutx
 	./test/test_kwd.sh
 	./test/test_kwdsettle.sh
 	./test/test_kwddrain.sh
+	./test/test_kwdmute.sh
 	./test/test_cfcheck.sh
 	$(MAKE) fuzz-syntax
 	$(MAKE) fuzz-run

@@ -99,14 +99,37 @@ static struct {
    every exchange that follows. */
 #define KWD_PEER_SECONDS 15
 
-static int peer_dial(kw_peer *p, const char *host)
+/* What an idle redial may spend reaching a node, and how often one node may be
+   tried. The loop that redials is the loop that accepts clients, so a dial there
+   is paid by whoever asks next: short, and seldom. The socket gets
+   KWD_PEER_SECONDS back for its reads as soon as it is up, since that is what
+   every exchange after it was written for. */
+#define KWD_REDIAL_SECONDS  1
+#define KWD_REDIAL_EVERY_MS 30000
+
+static int peer_dial_within(kw_peer *p, const char *host, int connect_sec)
 {
     int ok = dial.tor ? kw_peer_connect_socks5(p, dial.cp, host, dial.port,
-                                               KWD_PEER_SECONDS, "127.0.0.1", 9050)
-                      : kw_peer_connect(p, dial.cp, host, dial.port, KWD_PEER_SECONDS);
+                                               connect_sec, "127.0.0.1", 9050)
+                      : kw_peer_connect(p, dial.cp, host, dial.port, connect_sec);
     if (!ok) return 0;
+    /* The handshake is inside the budget too, and the long timeout goes back
+       only once the peer is up. A node that completes connections and answers
+       nothing, which is what a stopped process does, would otherwise take the
+       connect's second and then fifteen more in the version exchange, and on
+       the idle path that is the loop that accepts clients. */
     if (!kw_peer_handshake(p, 0)) { kw_peer_close(p); return 0; }
+    if (connect_sec != KWD_PEER_SECONDS) {
+        struct timeval tv = { KWD_PEER_SECONDS, 0 };
+        setsockopt(p->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        setsockopt(p->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    }
     return 1;
+}
+
+static int peer_dial(kw_peer *p, const char *host)
+{
+    return peer_dial_within(p, host, KWD_PEER_SECONDS);
 }
 
 static kw_peer g_peer[KWD_MAX_PEERS];
@@ -317,16 +340,33 @@ static long kwd_sync(kw_headerstore *s, const kw_chainparams *cp)
     if (cp->ncheckpoints) pow_from = cp->checkpoints[cp->ncheckpoints - 1].height + 1;
 
     kw_peer *live[KWD_MAX_PEERS];
+    int idx[KWD_MAX_PEERS];
     int n = 0;
     for (int i = 0; i < dial.nnode; i++) {
-        if (!g_alive[i]) {
+        if (!g_alive[i]) continue;
+        idx[n] = i;
+        live[n++] = &g_peer[i];
+    }
+    /* Dialling is the idle loop's job, so that a request pays for a connect only
+       when it has no peer at all. A bounded connect still costs the timeout, and
+       a request is the wrong place to spend it. */
+    if (!n) {
+        for (int i = 0; i < dial.nnode; i++) {
             if (!peer_dial(&g_peer[i], dial.node[i])) continue;
             g_alive[i] = 1;
             fprintf(stderr, "kwd: connected to %s:%d\n", dial.node[i], dial.port);
+            idx[n] = i;
+            live[n++] = &g_peer[i];
         }
-        live[n++] = &g_peer[i];
     }
     if (!n) return -1;
+
+    /* timed_out is sticky: nothing clears it on a message that arrives, and the
+       drain's short read timeout sets it on every healthy peer on nearly every
+       idle tick. Read as it stood it meant "has ever timed out", which dropped
+       good nodes a tick after they were dialled. Cleared here so that below it
+       means "did not answer during this sync". */
+    for (int k = 0; k < n; k++) live[k]->timed_out = 0;
 
     kw_chainsel_result r;
     long nh = kw_sync_headers_best(live, n, s, cp, pow_from, &r);
@@ -337,6 +377,23 @@ static long kwd_sync(kw_headerstore *s, const kw_chainparams *cp)
         /* whatever went wrong, the connections are suspect: dial again next time */
         for (int i = 0; i < dial.nnode; i++) { if (g_alive[i]) kw_peer_close(&g_peer[i]); g_alive[i] = 0; }
         return -1;
+    }
+    /* A peer that ran out its read timeout here is one that is connected and not
+       answering: a stopped process, a stalled disk, a suspended machine. It was
+       left connected and asked again on every request, and each one waited out
+       the timeout it was dialled with before being answered from the others, so
+       a kwd given a second node for a second opinion stopped answering inside
+       anyone's budget whenever either node hung. Dropped here and dialled again
+       by the idle loop.
+
+       timed_out and not "served nothing usable": a peer that simply agrees with
+       our tip serves no chain either, and that is the ordinary case. */
+    for (int k = 0; k < n; k++) {
+        if (!live[k]->timed_out) continue;
+        fprintf(stderr, "kwd: %s:%d did not answer in time, dropped; the idle loop "
+                        "will dial it again\n", dial.node[idx[k]], dial.port);
+        kw_peer_close(live[k]);
+        g_alive[idx[k]] = 0;
     }
     if (want_trace)
         fprintf(stderr, "kwd: %llu header(s) work-checked from %u, %d of %d peers "
@@ -446,12 +503,38 @@ static int cff_one(void *ctx, uint32_t height, const uint8_t *filter, size_t fle
 #define KWD_DRAIN_MS      1000
 #define KWD_DRAIN_READ_MS  100
 
-/* Milliseconds on the monotonic clock since (t0). */
+/* Milliseconds on the monotonic clock, and since (t0). */
+static long kwd_now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
 static long drain_elapsed_ms(const struct timespec *t0)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (now.tv_sec - t0->tv_sec) * 1000L + (now.tv_nsec - t0->tv_nsec) / 1000000L;
+}
+
+/* One dead node, dialled again on a quiet tick. At most one per tick and at most
+   one attempt per node per KWD_REDIAL_EVERY_MS, so a node that stays down costs
+   the idle loop a bounded connect now and then rather than one every tick. */
+static long g_redial_at[KWD_MAX_PEERS];
+
+static void redial_one_dead(void)
+{
+    long now = kwd_now_ms();
+    for (int i = 0; i < dial.nnode; i++) {
+        if (g_alive[i]) continue;
+        if (g_redial_at[i] && now - g_redial_at[i] < KWD_REDIAL_EVERY_MS) continue;
+        g_redial_at[i] = now;
+        if (!peer_dial_within(&g_peer[i], dial.node[i], KWD_REDIAL_SECONDS)) return;
+        g_alive[i] = 1;
+        fprintf(stderr, "kwd: connected to %s:%d\n", dial.node[i], dial.port);
+        return;
+    }
 }
 
 /* Read what peer (i) has said since the last request and throw it away.
@@ -926,7 +1009,9 @@ int main(int argc, char **argv)
 
         int pr = poll(pfd, np, KWD_IDLE_POLL_MS);
         if (pr < 0) { if (errno == EINTR) continue; break; }
-        if (pr == 0) continue;
+        /* Nothing from a peer and nobody asking: the moment to spend on a node
+           that is not connected, so that no request has to. */
+        if (pr == 0) { redial_one_dead(); continue; }
 
         for (nfds_t k = 1; k < np; k++) {
             if (!(pfd[k].revents & (POLLIN | POLLHUP | POLLERR))) continue;

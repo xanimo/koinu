@@ -11,6 +11,8 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <stdlib.h>
@@ -58,6 +60,15 @@ int kw_peer_from_fd(kw_peer *p, uint32_t magic, int fd)
     return 1;
 }
 
+/* O_NONBLOCK on or off, 1 on success. */
+static int set_nonblock(int fd, int on)
+{
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0) return 0;
+    fl = on ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK);
+    return fcntl(fd, F_SETFL, fl) == 0;
+}
+
 int kw_peer_connect(kw_peer *p, const kw_chainparams *cp,
                     const char *host, int port, int timeout_sec)
 {
@@ -84,7 +95,26 @@ int kw_peer_connect(kw_peer *p, const kw_chainparams *cp,
 
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return 0;
-    if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0) { close(fd); return 0; }
+    /* (timeout_sec) covers the connect as well as the reads it was only ever
+       applied to. SO_RCVTIMEO and SO_SNDTIMEO were set after connect() had
+       returned, and a blocking connect to an address that neither answers nor
+       refuses waits out the kernel's own retries: a machine switched off, or a
+       link that drops packets, held one request for 133 seconds. Non-blocking,
+       then poll, then back to blocking, so every caller keeps the socket it had. */
+    if (!set_nonblock(fd, 1)) { close(fd); return 0; }
+    if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
+        if (errno != EINPROGRESS) { close(fd); return 0; }
+        struct pollfd pf = { fd, POLLOUT, 0 };
+        int pr = poll(&pf, 1, timeout_sec > 0 ? timeout_sec * 1000 : -1);
+        if (pr <= 0) { close(fd); return 0; }       /* timed out, or the poll failed */
+        int err = 0;
+        socklen_t el = sizeof err;
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) != 0 || err != 0) {
+            close(fd);
+            return 0;
+        }
+    }
+    if (!set_nonblock(fd, 0)) { close(fd); return 0; }
 
     int on = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
