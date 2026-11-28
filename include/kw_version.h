@@ -5,6 +5,6 @@
 #ifndef KOINU_VERSION_H
 #define KOINU_VERSION_H
 
-#define KW_VERSION "0.6.0"
+#define KW_VERSION "0.6.1"
 
 #endif /* KOINU_VERSION_H */
