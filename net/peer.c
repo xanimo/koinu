@@ -154,6 +154,12 @@ static long since_ms(const struct timespec *t0)
 
 int kw_peer_recv(kw_peer *p, char cmd[13], const uint8_t **payload, size_t *plen)
 {
+    return kw_peer_recv_within(p, cmd, payload, plen, 0);
+}
+
+int kw_peer_recv_within(kw_peer *p, char cmd[13], const uint8_t **payload,
+                        size_t *plen, long budget_ms)
+{
     /* One exchange, one deadline, and a count of what was swallowed on the way.
        A feefilter is taken here and the loop continues without returning, so a
        peer sending one every 100ms kept this function busy for as long as it
@@ -183,6 +189,7 @@ int kw_peer_recv(kw_peer *p, char cmd[13], const uint8_t **payload, size_t *plen
                 for (int i = 0; i < 8; i++) fr |= (uint64_t)p->msg[i] << (8 * i);
                 p->peer_feerate = fr > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)fr;
                 if (++swallowed > KW_PEER_MAX_SKIP) return -1;
+                if (budget_ms > 0 && since_ms(&t0) >= budget_ms) { p->timed_out = 1; return 0; }
                 if (since_ms(&t0) > KW_PEER_EXCHANGE_SECONDS * 1000L) return -1;
                 continue;
             }
@@ -190,6 +197,10 @@ int kw_peer_recv(kw_peer *p, char cmd[13], const uint8_t **payload, size_t *plen
             if (plen) *plen = pn;
             return 1;
         }
+        /* A caller's budget ends this with the message half-read and kept, which
+           is not a failure: the drain asks again on its next pass. Checked
+           before the exchange deadline because it is the shorter of the two. */
+        if (budget_ms > 0 && since_ms(&t0) >= budget_ms) { p->timed_out = 1; return 0; }
         /* and a peer dribbling a byte per timeout window keeps the reads
            succeeding without ever completing a message */
         if (since_ms(&t0) > KW_PEER_EXCHANGE_SECONDS * 1000L) return -1;

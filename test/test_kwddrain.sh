@@ -99,12 +99,19 @@ check() {
     warm=${r% *}
     stalled=${r#* }
     [ "$stalled" -lt 3000 ] \
-        || { echo "FAIL: with a $mode-stalled ping a cached request took ${stalled}ms" >&2; exit 1; }
-    echo "  $mode: ${warm}ms with the peer quiet, ${stalled}ms behind an unfinished ping"
+        || { echo "FAIL: behind a peer stalled the $mode way a cached request took ${stalled}ms" >&2; exit 1; }
+    echo "  $mode: ${warm}ms with the peer quiet, ${stalled}ms behind the stalled peer"
 }
 
-check once
-check dribble
+# The bound has to hold for a message that keeps arriving as well as for one
+# that stops. A megabyte announced and then sent a byte every 50ms never lets
+# the drain's 100ms read time out, and the one-second deadline is only looked at
+# between messages, so the drain sat in kw_peer_recv for the 120 seconds that
+# allows: 119.1s measured. And a ping answered into a socket the peer has
+# stopped reading blocks for the send timeout, once per drain: 30.2s measured
+# for every request, for as long as the peer cared to keep it up.
+for mode in ${KWDDRAIN_MODES:-once dribble long unread}; do check "$mode"; done
 
 echo "kwddrain ok: a cached request is answered inside 3s behind a peer that has"
-echo "  sent part of a message and stopped, and behind one dribbling it a byte at a time"
+echo "  sent part of a message and stopped, behind one dribbling it a byte at a time,"
+echo "  behind one that never stops sending a message, and behind one that reads no pong"

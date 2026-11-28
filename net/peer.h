@@ -54,6 +54,20 @@ int  kw_peer_send(kw_peer *p, const char *cmd, const uint8_t *payload, size_t pl
    that hung up, since reading again after EOF returns 0 without blocking. */
 int  kw_peer_recv(kw_peer *p, char cmd[13], const uint8_t **payload, size_t *plen);
 
+/* The same, giving up after (budget_ms) even while bytes keep arriving, and
+   returning 0 with p->timed_out set when it does. A budget of 0 or less is
+   kw_peer_recv exactly.
+
+   SO_RCVTIMEO bounds one read and this bounds the assembly of one message,
+   which are not the same thing: a peer sending a message whose bytes arrive
+   closer together than the socket timeout keeps every read succeeding, so the
+   loop above never times out and runs to KW_PEER_EXCHANGE_SECONDS. A caller
+   that only wants what has arrived needs to say so in time, not in reads. The
+   bytes already read stay in the peer's buffer, so the next call resumes the
+   same message rather than losing it. */
+int  kw_peer_recv_within(kw_peer *p, char cmd[13], const uint8_t **payload,
+                         size_t *plen, long budget_ms);
+
 /* How many messages a peer may send in place of the one it was asked for before
    the exchange is abandoned. A socket timeout only bounds one read, so a peer
    pinging faster than that holds a loop forever, and kwd serves one request at a

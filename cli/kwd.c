@@ -446,6 +446,14 @@ static int cff_one(void *ctx, uint32_t height, const uint8_t *filter, size_t fle
 #define KWD_DRAIN_MS      1000
 #define KWD_DRAIN_READ_MS  100
 
+/* Milliseconds on the monotonic clock since (t0). */
+static long drain_elapsed_ms(const struct timespec *t0)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (now.tv_sec - t0->tv_sec) * 1000L + (now.tv_nsec - t0->tv_nsec) / 1000000L;
+}
+
 /* Read what peer (i) has said since the last request and throw it away.
    kw_peer_recv answers a ping on the way past, which is the half of this that
    keeps the connection alive; dropping the announcements is the half that keeps
@@ -465,14 +473,27 @@ static void drain_peer(int i)
 
     clock_gettime(CLOCK_MONOTONIC, &t0);
     setsockopt(g_peer[i].fd, SOL_SOCKET, SO_RCVTIMEO, &quick, sizeof quick);
+    /* And the write. A pong to a peer that has stopped reading blocks until the
+       socket's send timeout, which is the fifteen seconds the peer was dialled
+       with, and a peer sending pings faster than that paid it on every drain. */
+    setsockopt(g_peer[i].fd, SOL_SOCKET, SO_SNDTIMEO, &quick, sizeof quick);
 
     for (int n = 0; n < KWD_DRAIN_MAX; n++) {
         struct pollfd one = { g_peer[i].fd, POLLIN, 0 };
         if (poll(&one, 1, 0) <= 0) break;
+
+        /* What is left of the drain's second, spent on assembling one message.
+           The read timeout bounds one read and not the assembly, so a message
+           whose bytes arrive closer together than KWD_DRAIN_READ_MS kept every
+           read succeeding and held this loop for KW_PEER_EXCHANGE_SECONDS: 116
+           seconds measured, in front of a request that needs no peer. */
+        long left = KWD_DRAIN_MS - drain_elapsed_ms(&t0);
+        if (left <= 0) break;
+
         /* 1 is a message, 0 is a hangup or a timeout, -1 is a protocol error.
            Only 1 is worth continuing on, and testing for zero alone took the
            error as a message. */
-        int r = kw_peer_recv(&g_peer[i], cmd, &pl, &pn);
+        int r = kw_peer_recv_within(&g_peer[i], cmd, &pl, &pn, left);
         if (r == 0 && g_peer[i].timed_out) break;   /* part of a message; later */
         if (r != 1) {
             kw_peer_close(&g_peer[i]);
@@ -483,15 +504,22 @@ static void drain_peer(int i)
            kw_peer_wait is where that is done during an exchange. Answering is
            the whole point here, so it is done here. Dropping the ping instead,
            which is what the first version of this did, reads every message and
-           still lets the node hang up at twenty minutes. */
-        if (!strcmp(cmd, "ping")) kw_peer_send(&g_peer[i], "pong", pl, pn);
+           still lets the node hang up at twenty minutes.
 
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        if ((now.tv_sec - t0.tv_sec) * 1000L +
-            (now.tv_nsec - t0.tv_nsec) / 1000000L >= KWD_DRAIN_MS) break;
+           A pong that cannot be written is a peer that is not reading, and the
+           write may have left part of a message on the wire, so the connection
+           goes rather than being used again. Not looking at this is what made
+           the blocked send cost thirty seconds a request instead of once. */
+        if (!strcmp(cmd, "ping") && !kw_peer_send(&g_peer[i], "pong", pl, pn)) {
+            kw_peer_close(&g_peer[i]);
+            g_alive[i] = 0;
+            return;
+        }
+
+        if (drain_elapsed_ms(&t0) >= KWD_DRAIN_MS) break;
     }
     setsockopt(g_peer[i].fd, SOL_SOCKET, SO_RCVTIMEO, &slow, sizeof slow);
+    setsockopt(g_peer[i].fd, SOL_SOCKET, SO_SNDTIMEO, &slow, sizeof slow);
 }
 
 /* Move the line as the chain does. settle_filters asks a second peer for one
