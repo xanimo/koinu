@@ -297,6 +297,15 @@ static long link_height(const kw_headerstore *s, const uint8_t prev[32],
 long kw_sync_headers_checked(kw_peer *p, kw_headerstore *s, const kw_chainparams *cp,
                              kw_powq *q, uint32_t from_height)
 {
+    return kw_sync_headers_within(p, s, cp, q, from_height, 0);
+}
+
+long kw_sync_headers_within(kw_peer *p, kw_headerstore *s, const kw_chainparams *cp,
+                            kw_powq *q, uint32_t from_height, long budget_ms)
+{
+    /* The whole call's clock, not one message's. */
+    struct timespec b0;
+    clock_gettime(CLOCK_MONOTONIC, &b0);
     /* genesis hash in internal order, for the initial locator and link check */
     uint8_t genesis[32], disp[32];
     if (!cp || !kw_hex_decode(cp->genesis, 64, disp, 32)) return -1;
@@ -357,9 +366,23 @@ long kw_sync_headers_checked(kw_peer *p, kw_headerstore *s, const kw_chainparams
            one recv may take rather than bounding the detour in time */
         struct timespec d0;
         clock_gettime(CLOCK_MONOTONIC, &d0);
-        while ((r = kw_peer_recv(p, cmd, &pl, &pn)) == 1) {
+        long left = budget_ms > 0 ? budget_ms - sync_since_ms(&b0) : 0;
+        int spent = 0;
+        if (budget_ms > 0 && left <= 0) {
+            kw_logf(KW_LOG_TRACE, "[headers] the caller's %ld ms are spent", budget_ms);
+            break;                      /* what was appended stands */
+        }
+        while ((r = kw_peer_recv_within(p, cmd, &pl, &pn, left)) == 1) {
             if (!strcmp(cmd, "headers")) { got = 1; break; }
             if (!strcmp(cmd, "ping")) kw_peer_pong(p, pl, pn);
+            if (budget_ms > 0 && sync_since_ms(&b0) >= budget_ms) {
+                kw_logf(KW_LOG_TRACE, "[headers] the caller's %ld ms are spent in the detour",
+                        budget_ms);
+                spent = 1;
+                break;
+            }
+            /* and the next read gets what is left rather than the whole budget */
+            left = budget_ms > 0 ? budget_ms - sync_since_ms(&b0) : 0;
             if (sync_since_ms(&d0) > KW_PEER_EXCHANGE_SECONDS * 1000L) {
                 kw_logf(KW_LOG_TRACE, "[headers] peer spent %d seconds not answering",
                             KW_PEER_EXCHANGE_SECONDS);
@@ -370,6 +393,11 @@ long kw_sync_headers_checked(kw_peer *p, kw_headerstore *s, const kw_chainparams
                 break;
             }
         }
+        /* A budget that ran out is not a failure: the headers appended so far are
+           a prefix of the peer's chain and the caller asked to be given back the
+           clock. Returning -1 here would have made kwd report a failed sync where
+           it has a chain to answer from. */
+        if (!got && spent) break;
         if (!got) { goto fail; }
 
         /* Where this batch attaches. A peer answering a locator can legitimately

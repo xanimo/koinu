@@ -57,4 +57,14 @@ long kw_sync_headers_best(kw_peer *const *peers, int npeers,
                           kw_headerstore *s, const kw_chainparams *cp,
                           uint32_t pow_from, kw_chainsel_result *out);
 
+/* The same, with (budget_ms) for the whole comparison rather than per message.
+   A budget of 0 or less is the call above. The peers share it rather than each
+   getting it in turn, so a caller that can wait two and a half seconds waits
+   that long whether it named one node or three, and a peer reached after the
+   budget is spent is not asked. */
+long kw_sync_headers_best_within(kw_peer *const *peers, int npeers,
+                                 kw_headerstore *s, const kw_chainparams *cp,
+                                 uint32_t pow_from, kw_chainsel_result *out,
+                                 long budget_ms);
+
 #endif /* KOINU_CHAINSEL_H */

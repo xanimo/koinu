@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 bluezr */
 
+#include <time.h>
 #include "chainsel.h"
 #include "log.h"
 #include "sync.h"
@@ -71,7 +72,7 @@ static int restore(kw_headerstore *s, uint32_t floor,
    Returns 1 with (*at) set, 0 when the peer has nothing after our tip, or -1 on a
    wire error or a parent neither the store nor genesis accounts for. */
 static int fork_point(kw_peer *p, const kw_headerstore *s, const kw_chainparams *cp,
-                      uint32_t *at)
+                      uint32_t *at, long budget_ms)
 {
     *at = 0;
     uint8_t loc[KW_SYNC_LOCATOR_MAX][32];
@@ -84,7 +85,7 @@ static int fork_point(kw_peer *p, const kw_headerstore *s, const kw_chainparams 
     if (!bn || !kw_peer_send(p, "getheaders", body, bn)) return -1;
 
     const uint8_t *pl = NULL; size_t pn = 0;
-    if (!kw_peer_wait(p, "headers", &pl, &pn)) return -1;
+    if (!kw_peer_wait_within(p, "headers", &pl, &pn, budget_ms)) return -1;
 
     /* The whole message has to be parsed to read the first header: the parser
        refuses a batch that exceeds the cap rather than filling what fits. */
@@ -113,6 +114,26 @@ long kw_sync_headers_best(kw_peer *const *peers, int npeers,
                           kw_headerstore *s, const kw_chainparams *cp,
                           uint32_t pow_from, kw_chainsel_result *out)
 {
+    return kw_sync_headers_best_within(peers, npeers, s, cp, pow_from, out, 0);
+}
+
+/* Milliseconds on the monotonic clock since (t0). */
+static long chainsel_since_ms(const struct timespec *t0)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    return (now.tv_sec - t0->tv_sec) * 1000L + (now.tv_nsec - t0->tv_nsec) / 1000000L;
+}
+
+long kw_sync_headers_best_within(kw_peer *const *peers, int npeers,
+                                 kw_headerstore *s, const kw_chainparams *cp,
+                                 uint32_t pow_from, kw_chainsel_result *out,
+                                 long budget_ms)
+{
+    /* Shared across the peers, so the caller's wait does not multiply by how
+       many nodes it named. */
+    struct timespec b0;
+    clock_gettime(CLOCK_MONOTONIC, &b0);
     kw_chainsel_result r;
     memset(&r, 0, sizeof r);
     r.winner = -1;
@@ -150,7 +171,8 @@ long kw_sync_headers_best(kw_peer *const *peers, int npeers,
         kw_powq *q = kw_powq_start(0, 4096, cp->auxpow_chain_id, cp->strict_chain_id);
         if (!q) { free(tail); return -1; }
         r.threads = kw_powq_threads(q);
-        long n = kw_sync_headers_checked(peers[0], s, cp, q, pow_from);
+        long n = kw_sync_headers_within(peers[0], s, cp, q, pow_from,
+                                        budget_ms > 0 ? budget_ms : 0);
         uint64_t checked = 0;
         int ok = kw_powq_finish(q, &checked, &r.bad_height);
         r.pow_checked += checked;
@@ -221,7 +243,7 @@ long kw_sync_headers_best(kw_peer *const *peers, int npeers,
         kw_logf(KW_LOG_ERROR, "%zu headers above the newest anchor, too many to weigh "
                         "several peers' chains; using one", span);
         kw_peer *const one[1] = { peers[0] };
-        return kw_sync_headers_best(one, 1, s, cp, pow_from, out);
+        return kw_sync_headers_best_within(one, 1, s, cp, pow_from, out, budget_ms);
     }
 
     /* The chain already held is the first candidate: a peer has to beat the cache,
@@ -247,8 +269,19 @@ long kw_sync_headers_best(kw_peer *const *peers, int npeers,
         if (!peers[i]) continue;
         if (!restore(s, floor, save, ntail)) { free(save); free(best); return -1; }
 
+        /* What is left of the caller's clock, and nothing asked of a peer
+           reached after it is gone. Computed before the first thing that waits:
+           fork_point waits in kw_peer_wait, which is where the 120 seconds a
+           peer could hold a request actually sat. */
+        long left = budget_ms > 0 ? budget_ms - chainsel_since_ms(&b0) : 0;
+        if (budget_ms > 0 && left <= 0) {
+            kw_logf(KW_LOG_TRACE, "[chain] the caller's %ld ms are spent; %d peer(s) not asked",
+                    budget_ms, npeers - i);
+            break;
+        }
+
         uint32_t at = 0;
-        int fp = fork_point(peers[i], s, cp, &at);
+        int fp = fork_point(peers[i], s, cp, &at, left);
         if (fp < 0) {
             kw_logf(KW_LOG_TRACE, "[chain] peer %d served nothing usable", i);
             continue;
@@ -269,7 +302,9 @@ long kw_sync_headers_best(kw_peer *const *peers, int npeers,
         kw_powq *q = kw_powq_start(0, 4096, cp->auxpow_chain_id, cp->strict_chain_id);
         if (!q) { free(save); free(best); return -1; }
         r.threads = kw_powq_threads(q);
-        long n = kw_sync_headers_checked(peers[i], s, cp, q, pow_from);
+        long n = kw_sync_headers_within(peers[i], s, cp, q, pow_from,
+                                        budget_ms > 0
+                                            ? budget_ms - chainsel_since_ms(&b0) : 0);
         uint64_t checked = 0;
         uint32_t bad = 0;
         int powok = kw_powq_finish(q, &checked, &bad);

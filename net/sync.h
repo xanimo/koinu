@@ -35,6 +35,19 @@ long kw_sync_headers(kw_peer *p, kw_headerstore *s, const kw_chainparams *cp);
 long kw_sync_headers_checked(kw_peer *p, kw_headerstore *s, const kw_chainparams *cp,
                              kw_powq *q, uint32_t from_height);
 
+/* The same, given up on after (budget_ms) over the whole sync rather than after
+   KW_PEER_EXCHANGE_SECONDS per message. A budget of 0 or less is the call above.
+
+   A peer that keeps a message going without ending it holds one recv for the
+   exchange deadline, and a caller with a deadline of its own cannot afford that:
+   kwd answers a payment backend that waits three seconds and paid 120 per
+   request. The budget covers assembling each message and the detour of messages
+   that are not the one asked for, so what it bounds is the call and not a read.
+   Partial progress is kept, since the headers appended so far are a prefix of
+   the chain and the next call resumes from the store tip. */
+long kw_sync_headers_within(kw_peer *p, kw_headerstore *s, const kw_chainparams *cp,
+                            kw_powq *q, uint32_t from_height, long budget_ms);
+
 /* The most locator hashes kw_sync_locator writes. Ten single steps back from the
    tip, then doubling, plus the newest anchor and genesis. */
 #define KW_SYNC_LOCATOR_MAX 40

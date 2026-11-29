@@ -119,6 +119,15 @@ static struct {
    costing a request every half minute. */
 #define KWD_REDIAL_MAX_MS   480000
 
+/* What one request may spend keeping the chain current. KW_PEER_EXCHANGE_SECONDS
+   bounds assembling one message and nothing bounded the call, so a peer that
+   kept a message going without ending it cost 120 seconds a request where
+   payment-channel allows its backend three. The peers share this rather than
+   each getting it, and a sync that runs out keeps the headers it appended and
+   answers from them, since a late chain is still a chain and a refused request
+   is not an answer at all. */
+#define KWD_SYNC_BUDGET_MS 2500
+
 static int peer_dial_within(kw_peer *p, const char *host, int connect_sec)
 {
     int ok = dial.tor ? kw_peer_connect_socks5(p, dial.cp, host, dial.port,
@@ -412,7 +421,8 @@ static long kwd_sync(kw_headerstore *s, const kw_chainparams *cp)
     for (int k = 0; k < n; k++) live[k]->timed_out = 0;
 
     kw_chainsel_result r;
-    long nh = kw_sync_headers_best(live, n, s, cp, pow_from, &r);
+    long nh = kw_sync_headers_best_within(live, n, s, cp, pow_from, &r,
+                                          KWD_SYNC_BUDGET_MS);
     if (r.bad_height)
         fprintf(stderr, "kwd: header %u does not prove its work; that chain was not "
                         "used\n", r.bad_height);

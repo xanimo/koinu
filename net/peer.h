@@ -113,6 +113,12 @@ int  kw_peer_recv_within(kw_peer *p, char cmd[13], const uint8_t **payload,
    KW_PEER_MAX_SKIP others. Returns 1 with (payload)/(plen) set, 0 otherwise. */
 int  kw_peer_wait(kw_peer *p, const char *want, const uint8_t **payload, size_t *plen);
 
+/* The same, given up on after (budget_ms) over the whole wait. A budget of 0 or
+   less is the call above. Each recv gets what is left, so a peer that keeps a
+   message going cannot hold this past the caller's clock. */
+int  kw_peer_wait_within(kw_peer *p, const char *want, const uint8_t **payload,
+                         size_t *plen, long budget_ms);
+
 /* Set (relay) before the handshake to advertise tx relay. A light client asks for
    none, which is what stops a node flooding it with tx invs, and a node then
    refuses to serve a transaction back even from its own mempool: a broadcast

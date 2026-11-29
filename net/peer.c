@@ -259,6 +259,19 @@ int kw_peer_recv_within(kw_peer *p, char cmd[13], const uint8_t **payload,
         }
         if (p->rlen == p->rcap && !ensure_cap(&p->rbuf, &p->rcap, p->rcap * 2)) return -1;
 
+        /* With a budget, the wait for bytes is the budget's and not the
+           socket's. SO_RCVTIMEO is the fifteen seconds a peer was dialled with,
+           and the deadline above is only looked at between reads, so a peer that
+           said nothing at all still held the caller for that timeout: 15.5
+           seconds per request where the caller had allowed 2.5. */
+        if (budget_ms > 0) {
+            long left = budget_ms - since_ms(&t0);
+            if (left <= 0) { p->timed_out = 1; return 0; }
+            struct pollfd pf = { p->fd, POLLIN, 0 };
+            int pr = poll(&pf, 1, (int)left);
+            if (pr == 0) { p->timed_out = 1; return 0; }
+            if (pr < 0) { if (errno == EINTR) continue; p->timed_out = 0; return 0; }
+        }
         ssize_t n = read(p->fd, p->rbuf + p->rlen, p->rcap - p->rlen);
         if (n == 0) { p->timed_out = 0; return 0; }                   /* hung up */
         if (n < 0) {
@@ -272,6 +285,12 @@ int kw_peer_recv_within(kw_peer *p, char cmd[13], const uint8_t **payload,
 
 int kw_peer_wait(kw_peer *p, const char *want, const uint8_t **payload, size_t *plen)
 {
+    return kw_peer_wait_within(p, want, payload, plen, 0);
+}
+
+int kw_peer_wait_within(kw_peer *p, const char *want, const uint8_t **payload,
+                        size_t *plen, long budget_ms)
+{
     char cmd[13];
     const uint8_t *pl = NULL;
     size_t pn = 0;
@@ -282,7 +301,8 @@ int kw_peer_wait(kw_peer *p, const char *want, const uint8_t **payload, size_t *
        itself; the wait holds one for the whole wait. */
     struct timespec t0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    while (kw_peer_recv(p, cmd, &pl, &pn) == 1) {
+    long left = budget_ms > 0 ? budget_ms : 0;
+    while (kw_peer_recv_within(p, cmd, &pl, &pn, left) == 1) {
         if (!strcmp(cmd, want)) {
             if (payload) *payload = pl;
             if (plen) *plen = pn;
@@ -290,6 +310,10 @@ int kw_peer_wait(kw_peer *p, const char *want, const uint8_t **payload, size_t *
         }
         if (!strcmp(cmd, "ping")) kw_peer_pong(p, pl, pn);
         if (++skipped > KW_PEER_MAX_SKIP) return 0;
+        if (budget_ms > 0) {
+            left = budget_ms - since_ms(&t0);
+            if (left <= 0) return 0;
+        }
         if (since_ms(&t0) > KW_PEER_EXCHANGE_SECONDS * 1000L) return 0;
     }
     return 0;
