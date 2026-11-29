@@ -834,6 +834,13 @@ int kw_cfstore_sidecar_from_anchor(const kw_chainparams *cp, const char *path,
 int kw_cfstore_agree(const kw_chainparams *cp, kw_peer *q, const kw_headerstore *s,
                      const char *path, uint32_t base_height, uint32_t height)
 {
+    return kw_cfstore_agree_within(cp, q, s, path, base_height, height, 0);
+}
+
+int kw_cfstore_agree_within(const kw_chainparams *cp, kw_peer *q, const kw_headerstore *s,
+                            const char *path, uint32_t base_height, uint32_t height,
+                            long budget_ms)
+{
     uint8_t mine[32], prev[32], hash[32], theirs[32];
 
     if (!cp || !q || !s || !path) return -1;
@@ -846,7 +853,8 @@ int kw_cfstore_agree(const kw_chainparams *cp, kw_peer *q, const kw_headerstore 
     /* One block, not the range: the reply carries the previous filter header,
        so chaining it with this block's filter hash gives the head of the whole
        chain beneath. A peer that differs anywhere below differs here. */
-    if (!kw_cf_fetch_headers(q, s, base_height, idx, idx + 1, prev, (uint8_t (*)[32])hash))
+    if (!kw_cf_fetch_headers_within(q, s, base_height, idx, idx + 1, prev,
+                                    (uint8_t (*)[32])hash, budget_ms))
         return -1;
     kw_cf_header_step(hash, prev, theirs);
 

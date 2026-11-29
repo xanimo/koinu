@@ -122,6 +122,13 @@ int kw_cf_anchor_ok(const kw_chainparams *cp, uint32_t height, const uint8_t cha
 int kw_cf_fetch_headers(kw_peer *p, const kw_headerstore *s, uint32_t base_height,
                         size_t s0, size_t s1, uint8_t prev[32], uint8_t (*hashes)[32]);
 
+/* The same, given up on after (budget_ms). A budget of 0 or less is the call
+   above. For a caller with a deadline: the wait inside is otherwise the socket's
+   timeout and then the exchange deadline, neither of which is the caller's. */
+int kw_cf_fetch_headers_within(kw_peer *p, const kw_headerstore *s, uint32_t base_height,
+                               size_t s0, size_t s1, uint8_t prev[32],
+                               uint8_t (*hashes)[32], long budget_ms);
+
 /* Fetch a basic filter for every block in the store, and for each block whose
    filter matches a watched script download and scan it into (us). (base_height)
    is the block height of store index 0. Returns the number of blocks scanned,

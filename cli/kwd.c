@@ -128,6 +128,24 @@ static struct {
    is not an answer at all. */
 #define KWD_SYNC_BUDGET_MS 2500
 
+/* When the request being served runs out of budget, on the monotonic clock. One
+   clock for the whole request rather than one per ask: the header sync and the
+   second peer's filter agreement are both waits a request pays, and giving each
+   its own 2500 would let one request spend 5000, which is over the budget it was
+   set to respect. */
+static long kwd_now_ms(void);
+
+static long g_req_until;
+
+/* What is left of it, or 0 outside a request, which the library reads as no
+   budget and the paths below never ask for. */
+static long req_left_ms(void)
+{
+    if (!g_req_until) return 0;
+    long left = g_req_until - kwd_now_ms();
+    return left > 0 ? left : 1;      /* never 0: that would mean "no budget" */
+}
+
 static int peer_dial_within(kw_peer *p, const char *host, int connect_sec)
 {
     int ok = dial.tor ? kw_peer_connect_socks5(p, dial.cp, host, dial.port,
@@ -334,7 +352,8 @@ static void settle_filters(const kw_chainparams *cp, const kw_headerstore *cfs,
     /* "did this peer answer the filter ask", not "has it ever timed out", for
        the reason kwd_sync clears it before the headers. */
     q->timed_out = 0;
-    int agreed = kw_cfstore_agree(cp, q, cfs, filters_path, g_cfbase, tip);
+    int agreed = kw_cfstore_agree_within(cp, q, cfs, filters_path, g_cfbase, tip,
+                                         req_left_ms());
     if (q->timed_out) {
         /* It answered the headers and then not this. Dropped for the same reason
            the header path drops one, or the next request pays the timeout again
@@ -421,8 +440,7 @@ static long kwd_sync(kw_headerstore *s, const kw_chainparams *cp)
     for (int k = 0; k < n; k++) live[k]->timed_out = 0;
 
     kw_chainsel_result r;
-    long nh = kw_sync_headers_best_within(live, n, s, cp, pow_from, &r,
-                                          KWD_SYNC_BUDGET_MS);
+    long nh = kw_sync_headers_best_within(live, n, s, cp, pow_from, &r, req_left_ms());
     if (r.bad_height)
         fprintf(stderr, "kwd: header %u does not prove its work; that chain was not "
                         "used\n", r.bad_height);
@@ -795,6 +813,7 @@ static void serve_cfheaders(const kw_chainparams *cp, const char *filters_path,
 static void handle(const kw_chainparams *cp, kw_headerstore *s,
                    const char *filters_path, const char *line, int fd)
 {
+    g_req_until = kwd_now_ms() + KWD_SYNC_BUDGET_MS;
     char reply[256];
     char buf[512]; snprintf(buf, sizeof buf, "%s", line);
     /* every field, not just the last, is split on the line ending too: the request

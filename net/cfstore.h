@@ -142,6 +142,13 @@ int kw_cfstore_sidecar_from_anchor(const kw_chainparams *cp, const char *path,
 int kw_cfstore_agree(const kw_chainparams *cp, kw_peer *q, const kw_headerstore *s,
                      const char *path, uint32_t base_height, uint32_t height);
 
+/* The same, given up on after (budget_ms). A budget of 0 or less is the call
+   above. One block is one round trip, so this is short by nature and was
+   nonetheless the fifteen seconds a silent second peer cost a request. */
+int kw_cfstore_agree_within(const kw_chainparams *cp, kw_peer *q, const kw_headerstore *s,
+                            const char *path, uint32_t base_height, uint32_t height,
+                            long budget_ms);
+
 /* How much of [from, from+count) a server may answer for when everything above
  * (settled) is unchecked. Writes the permitted count to (out) and returns 1, or
  * returns 0 when the range starts past (settled) and nothing may be served.

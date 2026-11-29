@@ -232,13 +232,20 @@ int kw_cf_anchor_ok(const kw_chainparams *cp, uint32_t height, const uint8_t cha
 int kw_cf_fetch_headers(kw_peer *p, const kw_headerstore *s, uint32_t base_height,
                         size_t s0, size_t s1, uint8_t prev[32], uint8_t (*hashes)[32])
 {
+    return kw_cf_fetch_headers_within(p, s, base_height, s0, s1, prev, hashes, 0);
+}
+
+int kw_cf_fetch_headers_within(kw_peer *p, const kw_headerstore *s, uint32_t base_height,
+                               size_t s0, size_t s1, uint8_t prev[32],
+                               uint8_t (*hashes)[32], long budget_ms)
+{
     uint8_t body[37];
     size_t bn = kw_msg_getcfheaders_build(KW_CF_TYPE_BASIC, base_height + (uint32_t)s0,
                                           s->h[s1 - 1].hash, body, sizeof body);
     if (!bn || !kw_peer_send(p, "getcfheaders", body, bn)) return 0;
 
     const uint8_t *pl = NULL; size_t pn = 0;
-    if (!kw_peer_wait(p, "cfheaders", &pl, &pn)) return 0;
+    if (!kw_peer_wait_within(p, "cfheaders", &pl, &pn, budget_ms)) return 0;
 
     uint8_t type, stop[32]; const uint8_t *hp; size_t nh;
     if (!kw_msg_cfheaders_parse(pl, pn, &type, stop, prev, &hp, &nh)) return 0;
