@@ -359,7 +359,7 @@ long kw_sync_headers_checked(kw_peer *p, kw_headerstore *s, const kw_chainparams
         clock_gettime(CLOCK_MONOTONIC, &d0);
         while ((r = kw_peer_recv(p, cmd, &pl, &pn)) == 1) {
             if (!strcmp(cmd, "headers")) { got = 1; break; }
-            if (!strcmp(cmd, "ping")) kw_peer_send(p, "pong", pl, pn);
+            if (!strcmp(cmd, "ping")) kw_peer_pong(p, pl, pn);
             if (sync_since_ms(&d0) > KW_PEER_EXCHANGE_SECONDS * 1000L) {
                 kw_logf(KW_LOG_TRACE, "[headers] peer spent %d seconds not answering",
                             KW_PEER_EXCHANGE_SECONDS);

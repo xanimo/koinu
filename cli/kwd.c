@@ -105,7 +105,19 @@ static struct {
    KWD_PEER_SECONDS back for its reads as soon as it is up, since that is what
    every exchange after it was written for. */
 #define KWD_REDIAL_SECONDS  1
+/* And through a proxy, where the budget is the whole of a socks connect on a
+   stream tor gives a circuit of its own. One second meant a dropped node came
+   back only if tor was quick: four attempts in a hundred seconds kept none
+   against a proxy answering in 1.5s, where one attempt was enough at 0.3s. */
+#define KWD_REDIAL_TOR_SECONDS 10
 #define KWD_REDIAL_EVERY_MS 30000
+/* A node that answers a handshake and nothing after it is dropped by the sync,
+   dialled again when the interval is up, and costs another request the header
+   timeout. Measured as 6 of 34 questions over three seconds. So the interval
+   doubles for each consecutive failure, which leaves a node that is merely
+   restarting to come back inside a minute and stops one that is broken from
+   costing a request every half minute. */
+#define KWD_REDIAL_MAX_MS   480000
 
 static int peer_dial_within(kw_peer *p, const char *host, int connect_sec)
 {
@@ -262,6 +274,10 @@ static uint32_t newest_anchor(const kw_chainparams *cp, uint32_t tip)
    chain over every filter beneath it, so one header at the tip settles the lot.
    Refusing to serve the tail is the cost: resolving it from blocks instead is
    every block since the release, which is not a fallback, it is a download. */
+
+static int drop_if_mute(int i);
+static void redial_back_off(int i);
+static void redial_served(int i);
 static void settle_filters(const kw_chainparams *cp, const kw_headerstore *cfs,
                            const char *filters_path, kw_peer *from)
 {
@@ -306,7 +322,17 @@ static void settle_filters(const kw_chainparams *cp, const kw_headerstore *cfs,
     }
     if (tip <= floor_h) return;          /* already agreed this far */
 
+    /* "did this peer answer the filter ask", not "has it ever timed out", for
+       the reason kwd_sync clears it before the headers. */
+    q->timed_out = 0;
     int agreed = kw_cfstore_agree(cp, q, cfs, filters_path, g_cfbase, tip);
+    if (q->timed_out) {
+        /* It answered the headers and then not this. Dropped for the same reason
+           the header path drops one, or the next request pays the timeout again
+           and every request after the next block did. */
+        for (int i = 0; i < dial.nnode; i++)
+            if (&g_peer[i] == q) { drop_if_mute(i); break; }
+    }
     if (agreed == 1) {
         uint8_t hdr[32];
         g_cfsettled = tip;
@@ -324,6 +350,23 @@ static void settle_filters(const kw_chainparams *cp, const kw_headerstore *cfs,
             ? "kwd: two peers disagree on the filters above %u, serving only to there\n"
             : "kwd: the second peer could not answer for the filters above %u, "
               "serving only to there\n", floor_h);
+}
+
+/* Drop peer (i) when it ran out a timeout rather than answering. Used after the
+   headers and again after the filters: timed_out was read straight after the
+   header sync only, so a node that answered getheaders and then nothing was
+   never dropped, and with a filter anchor what it was asked next was its
+   agreement about the filters, which cost every request after the next block
+   fifteen seconds for as long as it kept it up. Returns 1 when it dropped one. */
+static int drop_if_mute(int i)
+{
+    if (!g_alive[i] || !g_peer[i].timed_out) return 0;
+    fprintf(stderr, "kwd: %s:%d did not answer in time, dropped; the idle loop "
+                    "will dial it again\n", dial.node[i], dial.port);
+    kw_peer_close(&g_peer[i]);
+    g_alive[i] = 0;
+    redial_back_off(i);
+    return 1;
 }
 
 /* Every live peer's chain, weighed, with the work of everything above the newest
@@ -388,13 +431,8 @@ static long kwd_sync(kw_headerstore *s, const kw_chainparams *cp)
 
        timed_out and not "served nothing usable": a peer that simply agrees with
        our tip serves no chain either, and that is the ordinary case. */
-    for (int k = 0; k < n; k++) {
-        if (!live[k]->timed_out) continue;
-        fprintf(stderr, "kwd: %s:%d did not answer in time, dropped; the idle loop "
-                        "will dial it again\n", dial.node[idx[k]], dial.port);
-        kw_peer_close(live[k]);
-        g_alive[idx[k]] = 0;
-    }
+    for (int k = 0; k < n; k++)
+        if (!drop_if_mute(idx[k])) redial_served(idx[k]);
     if (want_trace)
         fprintf(stderr, "kwd: %llu header(s) work-checked from %u, %d of %d peers "
                         "served a chain\n",
@@ -522,19 +560,52 @@ static long drain_elapsed_ms(const struct timespec *t0)
    one attempt per node per KWD_REDIAL_EVERY_MS, so a node that stays down costs
    the idle loop a bounded connect now and then rather than one every tick. */
 static long g_redial_at[KWD_MAX_PEERS];
+static long g_redial_wait[KWD_MAX_PEERS];
+static int  g_redial_fails[KWD_MAX_PEERS];
 
 static void redial_one_dead(void)
 {
     long now = kwd_now_ms();
+    int budget = dial.tor ? KWD_REDIAL_TOR_SECONDS : KWD_REDIAL_SECONDS;
     for (int i = 0; i < dial.nnode; i++) {
+        long wait = g_redial_wait[i] ? g_redial_wait[i] : KWD_REDIAL_EVERY_MS;
         if (g_alive[i]) continue;
-        if (g_redial_at[i] && now - g_redial_at[i] < KWD_REDIAL_EVERY_MS) continue;
+        if (g_redial_at[i] && now - g_redial_at[i] < wait) continue;
         g_redial_at[i] = now;
-        if (!peer_dial_within(&g_peer[i], dial.node[i], KWD_REDIAL_SECONDS)) return;
+        if (!peer_dial_within(&g_peer[i], dial.node[i], budget)) {
+            if (++g_redial_fails[i] > 1) {
+                g_redial_wait[i] = wait * 2 > KWD_REDIAL_MAX_MS ? KWD_REDIAL_MAX_MS : wait * 2;
+            }
+            return;
+        }
         g_alive[i] = 1;
+        /* The counters are not cleared here. A node that completes a handshake
+           and then answers nothing is dialled successfully every time, so
+           clearing them on a dial reset the backoff for exactly the node it was
+           written for and the interval never grew past the first step. They are
+           cleared where a peer has served a sync without running out a timeout,
+           which is the only evidence that it is worth dialling. */
         fprintf(stderr, "kwd: connected to %s:%d\n", dial.node[i], dial.port);
         return;
     }
+}
+
+/* It answered a sync without running out a timeout, which is the only evidence
+   that dialling it is worth doing promptly. */
+static void redial_served(int i)
+{
+    g_redial_fails[i] = 0;
+    g_redial_wait[i] = 0;
+}
+
+/* A node dropped by the sync rather than by a failed dial: it answered a
+   handshake and then nothing, so backing off on the dial alone would not slow it
+   down. Counted the same way. */
+static void redial_back_off(int i)
+{
+    long wait = g_redial_wait[i] ? g_redial_wait[i] : KWD_REDIAL_EVERY_MS;
+    if (++g_redial_fails[i] > 1)
+        g_redial_wait[i] = wait * 2 > KWD_REDIAL_MAX_MS ? KWD_REDIAL_MAX_MS : wait * 2;
 }
 
 /* Read what peer (i) has said since the last request and throw it away.
@@ -593,7 +664,7 @@ static void drain_peer(int i)
            write may have left part of a message on the wire, so the connection
            goes rather than being used again. Not looking at this is what made
            the blocked send cost thirty seconds a request instead of once. */
-        if (!strcmp(cmd, "ping") && !kw_peer_send(&g_peer[i], "pong", pl, pn)) {
+        if (!strcmp(cmd, "ping") && !kw_peer_pong(&g_peer[i], pl, pn)) {
             kw_peer_close(&g_peer[i]);
             g_alive[i] = 0;
             return;
@@ -1007,11 +1078,16 @@ int main(int argc, char **argv)
             pfd[np].fd = g_peer[i].fd; pfd[np].events = POLLIN; np++;
         }
 
+        /* On any tick a redial is due, not only on a quiet one. Gated on the
+           poll timing out, a kwd asked something every second never got its node
+           back at all: 89 questions over 90 seconds and no redial, where six
+           seconds of quiet was enough. bob answers every caller whose opening
+           parses, so anyone who can reach his port could hold it there. */
+        redial_one_dead();
+
         int pr = poll(pfd, np, KWD_IDLE_POLL_MS);
         if (pr < 0) { if (errno == EINTR) continue; break; }
-        /* Nothing from a peer and nobody asking: the moment to spend on a node
-           that is not connected, so that no request has to. */
-        if (pr == 0) { redial_one_dead(); continue; }
+        if (pr == 0) continue;
 
         for (nfds_t k = 1; k < np; k++) {
             if (!(pfd[k].revents & (POLLIN | POLLHUP | POLLERR))) continue;

@@ -66,7 +66,7 @@ int kw_psync_segment(kw_peer *p, uint8_t *out,
         int got = 0, skipped = 0;
         while (kw_peer_recv(p, cmd, &pl, &pn) == 1) {
             if (!strcmp(cmd, "headers")) { got = 1; break; }
-            if (!strcmp(cmd, "ping")) kw_peer_send(p, "pong", pl, pn);
+            if (!strcmp(cmd, "ping")) kw_peer_pong(p, pl, pn);
             if (++skipped > KW_PSYNC_SEGMENT_SKIP) goto out;
         }
         if (!got) goto out;

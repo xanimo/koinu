@@ -126,5 +126,37 @@ BACK=$(ask_ms)
 answered || { echo "FAIL: no answer after node B was resumed" >&2; exit 1; }
 [ "$BACK" -lt 3000 ] || { echo "FAIL: ${BACK}ms after node B was resumed" >&2; exit 1; }
 
+# And it comes back while kwd is being asked. The redial was gated on the idle
+# poll timing out, which is two seconds with nobody asking and no byte from any
+# peer, so a kwd asked something every second never got its node back at all: 89
+# questions over 90 seconds and no redial. bob asks kwd once for every caller
+# whose opening parses, funded or not, so anyone who can reach his port could
+# hold it there.
+#
+# From a fresh drop: the question above that answered cleared the backoff, and a
+# node that has already failed several dials is deliberately tried less often,
+# which would otherwise be read here as never trying at all.
+PIDB=$(head -1 "$DB/regtest/dogecoind.pid" 2>/dev/null || pgrep -f "rpcport=$RPCB" | head -1)
+[ -n "$PIDB" ] || { echo "FAIL: could not find node B's pid for the busy case" >&2; exit 1; }
+kill -STOP "$PIDB"
+ask_ms >/dev/null                      # the question that finds it and drops it
+kill -CONT "$PIDB"
+PIDB=""
+BEFORE=$(grep -c "connected to 127.0.0.1:$P2PB" "$DA/kwd.log" || true)
+# Asked once a second throughout, so no tick is ever quiet. KWD_REDIAL_EVERY_MS
+# is 30s at the first failure, so 70 leaves room without being a sleep.
+END=$(( $(date +%s) + 70 ))
+ASKED=0
+while [ "$(date +%s)" -lt "$END" ]; do
+    ask_ms >/dev/null
+    ASKED=$((ASKED + 1))
+    sleep 1
+done
+AFTER=$(grep -c "connected to 127.0.0.1:$P2PB" "$DA/kwd.log" || true)
+[ "$AFTER" -gt "$BEFORE" ] \
+    || { echo "FAIL: $ASKED questions over 70s and the dropped node was never dialled again, \
+so a kwd that is being asked never recovers its second node" >&2; exit 1; }
+
 echo "kwdmute ok: ${WARM}ms with both nodes answering, ${FIRST}ms for the question that"
-echo "  finds one stopped, then ${SECOND}ms and ${THIRD}ms, and ${BACK}ms once it is back"
+echo "  finds one stopped, then ${SECOND}ms and ${THIRD}ms, and ${BACK}ms once it is back;"
+echo "  dialled again during $ASKED questions in 70s, with no idle tick to do it on"

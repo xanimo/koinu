@@ -3200,7 +3200,7 @@ static int send_to_peer(const kw_chainparams *cp, const char *node, int port, in
             rc = 4;
             break;
         }
-        if (!strcmp(cmd, "ping")) { kw_peer_send(&p, "pong", pl, pn); continue; }
+        if (!strcmp(cmd, "ping")) { kw_peer_pong(&p, pl, pn); continue; }
         if (!strcmp(cmd, "inv")) {
             /* count, then (4-byte type, 32-byte hash) each */
             size_t o = 0;
@@ -3235,7 +3235,7 @@ static int send_to_peer(const kw_chainparams *cp, const char *node, int port, in
             clock_gettime(CLOCK_MONOTONIC, &last_inv);
             continue;
         }
-        if (!strcmp(cmd, "ping")) { kw_peer_send(&p, "pong", pl, pn); continue; }
+        if (!strcmp(cmd, "ping")) { kw_peer_pong(&p, pl, pn); continue; }
         if (!strcmp(cmd, "reject")) {
             char reason[128] = "";
             size_t o = 0;                          /* reject: message, ccode, reason, [data] */

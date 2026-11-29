@@ -47,11 +47,21 @@ int  kw_peer_connect_socks5(kw_peer *p, const kw_chainparams *cp,
 /* Frame (cmd, payload) and write it. Returns 1 on success. */
 int  kw_peer_send(kw_peer *p, const char *cmd, const uint8_t *payload, size_t plen);
 
+/* Answer a ping whose payload is (payload, plen). One function because the rule
+   belongs in one place: six call sites each wrote back the whole of whatever
+   arrived, and capping them one at a time missed four of the six. */
+int  kw_peer_pong(kw_peer *p, const uint8_t *payload, size_t plen);
+
 /* Read one message. Returns 1 with (cmd) NUL-terminated and (payload)/(plen)
    pointing at peer-owned storage valid until the next recv; 0 on clean EOF or
    timeout; -1 on a framing/checksum/socket error. On 0, p->timed_out says which:
    a caller that can afford to keep waiting needs to tell a quiet peer from one
-   that hung up, since reading again after EOF returns 0 without blocking. */
+   that hung up, since reading again after EOF returns 0 without blocking.
+
+   timed_out is also set when -1 is the exchange deadline rather than a framing
+   or socket error, so a caller that drops a peer for being slow can tell the two
+   apart. It is sticky: nothing clears it on a message that arrives, so a caller
+   asking "did this peer answer me just now" clears it before the exchange. */
 int  kw_peer_recv(kw_peer *p, char cmd[13], const uint8_t **payload, size_t *plen);
 
 /* The same, giving up after (budget_ms) even while bytes keep arriving, and
@@ -81,6 +91,15 @@ int  kw_peer_recv_within(kw_peer *p, char cmd[13], const uint8_t **payload,
    -peerbloomfilters=0. */
 #define KW_NODE_NETWORK  (1ULL << 0)
 #define KW_NODE_BLOOM    (1ULL << 2)
+
+/* BIP31 makes a ping's payload an eight-byte nonce and a pong carry it back.
+   A peer may announce up to KW_MSG_MAX_PAYLOAD, and a pong was the whole of
+   whatever arrived, so one 32 MiB ping from a node that then read slowly held a
+   send for as long as the reading lasted: 374 seconds measured at 81 KB a
+   second, and about six hours at 1.5 KB a second inside a sync, where the send
+   timeout is the one the peer was dialled with and write_all has no deadline of
+   its own. Only the nonce goes back now, which is what a pong is. */
+#define KW_PING_NONCE 8
 
 #define KW_PEER_MAX_SKIP 256
 

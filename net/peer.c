@@ -174,6 +174,17 @@ int kw_peer_send(kw_peer *p, const char *cmd, const uint8_t *payload, size_t ple
     return ok;
 }
 
+int kw_peer_pong(kw_peer *p, const uint8_t *payload, size_t plen)
+{
+    /* Only the nonce goes back, whatever arrived. A pong was the whole of the
+       ping's payload, a peer may announce KW_MSG_MAX_PAYLOAD of it, and write_all
+       loops for as long as each send moves a byte with no deadline of its own, so
+       one 32 MiB ping from a node that then read slowly held the writer for as
+       long as the reading lasted: 374 seconds at 81 KB a second on kwd's idle
+       path, and about six hours at 1.5 KB a second inside a sync. */
+    return kw_peer_send(p, "pong", payload, plen > KW_PING_NONCE ? KW_PING_NONCE : plen);
+}
+
 /* seconds since (t0) on the monotonic clock */
 static long since_ms(const struct timespec *t0)
 {
@@ -220,7 +231,7 @@ int kw_peer_recv_within(kw_peer *p, char cmd[13], const uint8_t **payload,
                 p->peer_feerate = fr > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)fr;
                 if (++swallowed > KW_PEER_MAX_SKIP) return -1;
                 if (budget_ms > 0 && since_ms(&t0) >= budget_ms) { p->timed_out = 1; return 0; }
-                if (since_ms(&t0) > KW_PEER_EXCHANGE_SECONDS * 1000L) return -1;
+                if (since_ms(&t0) > KW_PEER_EXCHANGE_SECONDS * 1000L) { p->timed_out = 1; return -1; }
                 continue;
             }
             if (payload) *payload = p->msg;
@@ -232,8 +243,14 @@ int kw_peer_recv_within(kw_peer *p, char cmd[13], const uint8_t **payload,
            before the exchange deadline because it is the shorter of the two. */
         if (budget_ms > 0 && since_ms(&t0) >= budget_ms) { p->timed_out = 1; return 0; }
         /* and a peer dribbling a byte per timeout window keeps the reads
-           succeeding without ever completing a message */
-        if (since_ms(&t0) > KW_PEER_EXCHANGE_SECONDS * 1000L) return -1;
+           succeeding without ever completing a message.
+
+           timed_out is set on the way out even though this returns -1: a caller
+           that drops a peer for not answering in time could not tell this from a
+           framing error, so a node that kept a message going ran every sync to
+           the full KW_PEER_EXCHANGE_SECONDS and was kept and paid for again.
+           Measured at 120 seconds per request. */
+        if (since_ms(&t0) > KW_PEER_EXCHANGE_SECONDS * 1000L) { p->timed_out = 1; return -1; }
 
         /* need more: grow to the announced frame size, or by a chunk */
         if (p->rlen >= KW_MSG_HDR) {
@@ -271,7 +288,7 @@ int kw_peer_wait(kw_peer *p, const char *want, const uint8_t **payload, size_t *
             if (plen) *plen = pn;
             return 1;
         }
-        if (!strcmp(cmd, "ping")) kw_peer_send(p, "pong", pl, pn);
+        if (!strcmp(cmd, "ping")) kw_peer_pong(p, pl, pn);
         if (++skipped > KW_PEER_MAX_SKIP) return 0;
         if (since_ms(&t0) > KW_PEER_EXCHANGE_SECONDS * 1000L) return 0;
     }
@@ -318,7 +335,7 @@ int kw_peer_handshake(kw_peer *p, int32_t start_height)
         } else if (!strcmp(cmd, "verack")) {
             got_verack = 1;
         } else if (!strcmp(cmd, "ping")) {
-            kw_peer_send(p, "pong", pl, pn);
+            kw_peer_pong(p, pl, pn);
         }
         /* sendheaders, sendcmpct, feefilter, addr, etc: ignored during setup */
     }
