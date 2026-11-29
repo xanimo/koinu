@@ -2,6 +2,52 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 0.6.1 dropped a node that ran out a timeout and said only the request that
+  found it paid. That was not so, in six ways, each a late answer rather than a
+  wrong one. The redial was gated on the idle poll timing out, so a `kwd` asked
+  something every second never got its node back at all: 89 questions over 90
+  seconds and no redial, where six seconds of quiet was enough, and bob asks
+  `kwd` once for every caller whose opening parses. A message that keeps arriving
+  and never ends ran each sync to the exchange deadline, which returned an error
+  without saying it was a timeout, so the peer was kept and paid for again. The
+  timeout was read straight after the headers, so a node that answered
+  `getheaders` and then nothing was never dropped, and with a filter anchor every
+  request after the next block waited fifteen seconds. The backoff for a node
+  that handshakes and then goes quiet was reset by a successful dial, which is
+  what such a node does every time, so the interval never grew. And a redial
+  under `--tor` had one second for the whole of a socks connect on a stream tor
+  gives a circuit of its own.
+- A pong carried the whole of a ping's payload, a peer may announce 32 MiB of
+  it, and `write_all` loops for as long as each send moves a byte, so one such
+  ping from a node reading slowly held the writer for 374 seconds idle and about
+  six hours inside a sync. `kw_peer_pong` sends the eight-byte nonce BIP31
+  defines and nothing else. One function because capping the call sites one at a
+  time missed four of the six, including the one the sync uses.
+
+- A request's wait is the request's to set. `KW_PEER_EXCHANGE_SECONDS` bounds
+  assembling one message and nothing bounded the call, so a peer that kept a
+  message going cost `kwd` 120 seconds per request and one that said nothing cost
+  the fifteen it was dialled with, where payment-channel allows its backend
+  three. `kw_peer_wait_within`, `kw_sync_headers_within`,
+  `kw_sync_headers_best_within`, `kw_cf_fetch_headers_within` and
+  `kw_cfstore_agree_within` take a budget beside the calls they wrap, and `kwd`
+  passes 2500 ms. One clock covers the whole request, since the header sync and
+  the second peer's filter agreement are both waits one request pays. The peers
+  share it, so the wait does not multiply by how many nodes were named. A sync
+  that runs out keeps the headers it appended and answers from them, because
+  returning an error would trade a late answer for no answer.
+
+### Changed
+
+- Filter-header anchors run to 6477601. All 647 multiples are byte-identical and
+  the block table reproduces exactly at 260 entries, so only the filter tip
+  entry moves. The walk lost its peer once at height 651001 and redialled, which
+  is the first time that has happened on a real link rather than in the test
+  that forces it.
+
+
 ## [0.6.1] - 2026-11-28
 
 What a node that hangs costs, bounded. 0.6.0 bounded a drain against a peer that
