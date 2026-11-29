@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-11-29
+
+Every wait a request makes is the request's to bound. 0.6.1 dropped a node that
+ran out a timeout; this is the six ways that did not reach, and a budget the
+caller sets instead of a deadline each message carries.
+
 ### Fixed
 
 - 0.6.1 dropped a node that ran out a timeout and said only the request that
@@ -47,6 +53,8 @@
   is the first time that has happened on a real link rather than in the test
   that forces it.
 
+
+**Full Changelog**: https://github.com/xanimo/koinu/compare/v0.6.1...v0.6.2
 
 ## [0.6.1] - 2026-11-28
 
