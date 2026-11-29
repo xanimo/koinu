@@ -375,6 +375,24 @@ that fetched their blocks separately do not lie together. What it does not
 defend against is whatever reached both of them, which is the same caveat as
 running one node.
 
+A consumer cross-checking kwd's chain height gets that same second node or it
+gets nothing, and the arithmetic hides which. An outpoint answer carries the
+height and the depth, and their sum less one is kwd's own tip, so a caller can
+compare it against a height it learned some other way. Where that other way is a
+feed reading the same node kwd is behind, the comparison is a node agreeing with
+itself and reports agreement no matter what that node says. kwd says the first
+half of this at run time, "one peer, so nothing compares its chain against
+another's by work", and says nothing about the second: a caller can be doing the
+cross-check it intended against one source twice. payment-channel found it in
+the deployment its own README documents.
+
+Which makes a kwd that keeps its second node matter more than redundancy
+suggests. 0.6.1 dropped a node that ran out a timeout and dialled it again only
+on a tick where nothing else happened, so a kwd asked something every second
+never got it back at all, and a backend serving customers is exactly that busy
+case. The second opinion a consumer leans on was the one kwd was least likely to
+be holding. 0.6.2 redials on any tick the interval allows.
+
 `kw_query_outpoint_range` believes every filter and is what this paragraph
 described before: the entry point that takes the settled height is
 `kw_query_outpoint_settled`, and a caller using the older one still has the

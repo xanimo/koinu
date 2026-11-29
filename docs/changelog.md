@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `docs/threat-model.md` records what a second node buys a consumer that
+  cross-checks kwd's chain height, and what one node does not. An outpoint
+  answer carries the height and the depth, so their sum less one is kwd's tip,
+  and a caller comparing that against a feed reading the same node kwd is behind
+  gets a node agreeing with itself and reads it as agreement. kwd says the first
+  half at run time and said nothing about the second.
+- `docs/release-process.md` says an announced commit id is copied out of
+  `git rev-parse` rather than expanded from a short hash. v0.6.1 was announced as
+  a 40-character sha sharing seven characters with the real one and naming no
+  object that has ever existed.
+
 ## [0.6.2] - 2026-11-29
 
 Every wait a request makes is the request's to bound. 0.6.1 dropped a node that

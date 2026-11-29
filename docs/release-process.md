@@ -183,3 +183,22 @@ came from the maintainer rather than from whoever could push. Verify before
 pushing:
 
     git tag -v v0.2.3
+
+## Telling a consumer
+
+A consumer that pins by tag still wants the object id, since a tag is a name and
+a name can be moved. Both go together, and the sha is copied out of
+
+    git rev-parse v0.2.3^{commit}
+
+in the same breath as being sent. Never expanded from a short hash: v0.6.1 was
+announced as 3674deb6e5bd7d6a25c2de91aec0b27d8ee2f5ea, which shares seven
+characters with the real 3674debfce8e771fa19647fb2044c9b813945e42 and is not an
+object that has ever existed. The seven came from `git log --format=%h` and the
+other thirty-three came from nowhere. A wrong sha with a right prefix reads as
+correct, so this is a rule about where the string comes from rather than about
+checking it afterwards.
+
+The consumer caught it by asking the remote for the object and being told it was
+not a ref, then pinning on the tag's signature and discarding the sha, which is
+the right order to trust those two in.
