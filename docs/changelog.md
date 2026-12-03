@@ -72,6 +72,8 @@
   `git rev-parse` rather than expanded from a short hash. v0.6.1 was announced as
   a 40-character sha sharing seven characters with the real one and naming no
   object that has ever existed.
+- Filter-header anchors run to 6483419. All 647 multiples are byte-identical,
+  6480000 is new, and the block table is exact at 260 entries.
 
 ## [0.6.2] - 2026-11-29
 
