@@ -9,6 +9,7 @@
 
 #include "journal.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -151,6 +152,29 @@ int main(void)
         bad("the entry after a torn line did not load");
     kw_journal_free(j);
     unlink(path);
+
+    /* a file someone else made 0666 is closed to them, and a symlink at the
+       path is refused instead of written through */
+    {
+        char target[sizeof path + 8];
+        struct stat st;
+        mode_t um = umask(0);
+        fd = open(path, O_WRONLY | O_CREAT, 0666);
+        umask(um);
+        if (fd >= 0) close(fd);
+        if (!kw_journal_record(path, &out)) bad("record() to an existing empty file");
+        if (stat(path, &st) != 0 || (st.st_mode & 0777) != 0600) bad("a 0666 journal stayed open");
+        unlink(path);
+
+        snprintf(target, sizeof target, "%s.target", path);
+        fd = open(target, O_WRONLY | O_CREAT, 0600);
+        if (fd >= 0) close(fd);
+        if (symlink(target, path) != 0) bad("cannot make a symlink");
+        if (kw_journal_record(path, &out)) bad("record() wrote through a symlink");
+        if (stat(target, &st) != 0 || st.st_size != 0) bad("the symlink's target was written");
+        unlink(path);
+        unlink(target);
+    }
 
     if (fail) return 1;
     printf("journal ok: round trip, direction and vout in the dedup key, record() is\n"

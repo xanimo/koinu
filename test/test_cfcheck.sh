@@ -202,6 +202,27 @@ case "$OUT" in
 $OUT" >&2; exit 1;;
 esac
 
+# A reply from another height is not a check of the height asked for, however
+# genuine its headers: the anchor at 100000 is real and says nothing of 6460000.
+serve "$D/far" "0 100000 1
+100000 $ANCHOR
+"
+if OUT=$(./kw cfcheck --daemon "$D/far" --since 6460000 --count 1 2>&1); then
+    echo "FAIL: headers from 100000 passed as a check of 6460000" >&2; exit 1
+fi
+case "$OUT" in
+    *"answered from 100000"*) ;;
+    *) echo "FAIL: the refusal does not name the height answered: $OUT" >&2; exit 1;;
+esac
+
+# 300 lines at seven-digit heights are 73 bytes each, one more than was allowed for
+Z=0000000000000000000000000000000000000000000000000000000000000000
+serve "$D/wide" "0 6450001 300
+$(for i in $(seq 0 299); do echo "$((6450001 + i)) $Z"; done)
+"
+./kw cfcheck --daemon "$D/wide" --since 6450001 --count 300 2>&1 | grep -q "300 header(s) from 6450001" \
+    || { echo "FAIL: 300 headers at seven-digit heights did not fit the reply buffer" >&2; exit 1; }
+
 echo "cfcheck ok: a chain is held to the compiled-in anchors, a contradicting one
   refused, two sources compared where no anchor can settle it, a short reply
   and a daemon refusal both caught, filters checked against the chain
