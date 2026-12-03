@@ -279,6 +279,17 @@ long kw_sync_headers_best_within(kw_peer *const *peers, int npeers,
                     budget_ms, npeers - i);
             break;
         }
+        /* An equal share of what is left for each peer not yet asked. Handing
+           the whole of it to whoever came first let one peer spend it and the
+           rest go unasked, with the stale tip returned as agreed on. */
+        long share_end = 0;
+        if (budget_ms > 0) {
+            int waiting = 0;
+            for (int k = i; k < npeers; k++) if (peers[k]) waiting++;
+            left /= waiting;
+            if (left < 1) left = 1;
+            share_end = chainsel_since_ms(&b0) + left;
+        }
 
         uint32_t at = 0;
         int fp = fork_point(peers[i], s, cp, &at, left);
@@ -302,13 +313,22 @@ long kw_sync_headers_best_within(kw_peer *const *peers, int npeers,
         kw_powq *q = kw_powq_start(0, 4096, cp->auxpow_chain_id, cp->strict_chain_id);
         if (!q) { free(save); free(best); return -1; }
         r.threads = kw_powq_threads(q);
-        long n = kw_sync_headers_within(peers[i], s, cp, q, pow_from,
-                                        budget_ms > 0
-                                            ? budget_ms - chainsel_since_ms(&b0) : 0);
+        /* 0 means no budget to the callee, so a share that is already gone is
+           never passed down as one: a reply in its last millisecond ran the
+           sync with no clock at all. */
+        long sync_ms = budget_ms > 0 ? share_end - chainsel_since_ms(&b0) : 0;
+        long n = budget_ms > 0 && sync_ms <= 0
+                     ? 0 : kw_sync_headers_within(peers[i], s, cp, q, pow_from, sync_ms);
         uint64_t checked = 0;
         uint32_t bad = 0;
         int powok = kw_powq_finish(q, &checked, &bad);
         r.pow_checked += checked;
+        /* A share that ran out with nothing appended is a peer that said
+           nothing, not one that agreed. */
+        if (n == 0 && powok && budget_ms > 0 && chainsel_since_ms(&b0) >= share_end) {
+            kw_logf(KW_LOG_TRACE, "[chain] peer %d spent its share and served nothing", i);
+            continue;
+        }
         if (n < 0 || !powok) {
             /* Its own pool, so one peer's bad header does not condemn another's
                chain. Recorded and dropped. */

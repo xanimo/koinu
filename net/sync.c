@@ -10,10 +10,12 @@
 #include "msg.h"
 #include "hex.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 
 /* The nBits and timestamp of (height), from the store, or from chainparams when it
@@ -181,19 +183,59 @@ int kw_sync_bits_ok(const kw_headerstore *s, const kw_chainparams *cp,
     return bits == kw_pow_next_bits(&KW_POW_MAIN, height, last_bits, last_time, first_time);
 }
 
+/* The lowest height whose stored hash is not the hash of its header, or 0. */
+struct hash_job { const kw_headerstore *s; size_t from, to, bad; };
+
+static void *hash_span(void *arg)
+{
+    struct hash_job *j = (struct hash_job *)arg;
+    j->bad = 0;
+    for (size_t h = j->from; h <= j->to; h++) {
+        uint8_t got[32];
+        kw_hash256(j->s->h[h - 1].raw, KW_HEADER_LEN, got);
+        if (memcmp(got, j->s->h[h - 1].hash, 32) != 0) { j->bad = h; break; }
+    }
+    return NULL;
+}
+
+static size_t hashes_first_bad(const kw_headerstore *s)
+{
+    enum { MAXT = 8 };
+    struct hash_job job[MAXT];
+    pthread_t th[MAXT];
+    int started[MAXT];
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    int nt = cores < 1 ? 1 : cores > MAXT ? MAXT : (int)cores;
+    size_t bad = 0;
+
+    if (!s->count) return 0;
+    if (s->count < 100000) nt = 1;                  /* not worth a thread */
+    size_t per = s->count / (size_t)nt;
+    for (int t = 0; t < nt; t++) {
+        job[t].s = s;
+        job[t].from = (size_t)t * per + 1;
+        job[t].to = t == nt - 1 ? s->count : (size_t)(t + 1) * per;
+        /* the last span runs here, and so does any whose thread did not start */
+        started[t] = t < nt - 1 && pthread_create(&th[t], NULL, hash_span, &job[t]) == 0;
+        if (!started[t]) hash_span(&job[t]);
+    }
+    for (int t = 0; t < nt; t++) {
+        if (started[t]) pthread_join(th[t], NULL);
+        if (job[t].bad && (!bad || job[t].bad < bad)) bad = job[t].bad;
+    }
+    return bad;
+}
+
 int kw_sync_anchors_ok(const kw_headerstore *s, const kw_chainparams *cp,
                        uint32_t *bad_height)
 {
     if (!s || !cp) return 0;
-    uint32_t newest = 0;
     for (size_t i = 0; i < cp->ncheckpoints; i++) {
         uint32_t h = cp->checkpoints[i].height;
         if (h == 0 || h > s->count) continue;          /* genesis is not stored */
         /* Hashed here rather than compared against the record's stored hash. A
            KWH2 cache carries the hash beside the header and the load trusts it,
-           so comparing a checkpoint against that compares the file with itself.
-           A few dozen anchors cost nothing; hashing all six million on load is
-           seven seconds, which is what the stored hash exists to avoid. */
+           so comparing a checkpoint against that compares the file with itself. */
         uint8_t want[32], got[32];
         kw_hash256(s->h[h - 1].raw, KW_HEADER_LEN, got);
         if (!unhex_rev(cp->checkpoints[i].hash, want) ||
@@ -201,28 +243,18 @@ int kw_sync_anchors_ok(const kw_headerstore *s, const kw_chainparams *cp,
             if (bad_height) *bad_height = h;
             return 0;
         }
-        if (h > newest) newest = h;
     }
 
-    /* Above the newest anchor every record's hash is checked against its own
-       header. The link check on load only ties each stored hash to the next
-       record's prev, so a cache whose raw bytes were edited and whose stored
-       hashes were left consistent passes it, and up here the raw is what the
-       timestamp, retarget and work rules read: an edited nBits inflates the
-       cached chain's work and wins the comparison against a peer serving the
-       real one. Below the anchors nothing reads a raw header except this loop,
-       since every other use asks a peer for the block at a hash and a forged
-       hash has no block behind it.
-
-       The span is bounded by the anchor spacing, so this is the part of the
-       store where hashing is affordable: 60k records is 80ms without sha-ni,
-       against seven seconds for all 6.36M, which is what the stored hash
-       exists to avoid. */
-    for (size_t h = newest + 1; h <= s->count; h++) {
-        uint8_t got[32];
-        kw_hash256(s->h[h - 1].raw, KW_HEADER_LEN, got);
-        if (memcmp(got, s->h[h - 1].hash, 32) != 0) {
-            if (bad_height) *bad_height = (uint32_t)h;
+    /* Every record's stored hash is checked against its own header. The link
+       check on load only ties each stored hash to the next record's prev, so
+       a record's hash and its neighbour's prev can be edited together to name
+       any other block at that height, mined or not, and the unfiltered paths
+       then fetch that block and report from it. Split over the cores, since
+       six million double hashes on one is seconds. */
+    {
+        size_t bad = hashes_first_bad(s);
+        if (bad) {
+            if (bad_height) *bad_height = (uint32_t)bad;
             return 0;
         }
     }
@@ -286,10 +318,13 @@ static uint32_t anchor_floor(const kw_headerstore *s, const kw_chainparams *cp)
 static long link_height(const kw_headerstore *s, const uint8_t prev[32],
                         const uint8_t genesis[32], uint32_t floor)
 {
-    if (memcmp(prev, genesis, 32) == 0) return 0;
+    /* Genesis is below every anchor, so with one it is a fork the floor
+       refuses like any other; taking it copied and weighed the whole store. */
+    if (memcmp(prev, genesis, 32) == 0) return floor ? -1 : 0;
+    /* Down to the floor itself: a fork attaching at the anchor is allowed. */
     for (size_t h = s->count; h > 0; h--) {
         if (memcmp(s->h[h - 1].hash, prev, 32) == 0) return (long)h;
-        if (h - 1 <= (size_t)floor) break;
+        if (h <= (size_t)floor) break;
     }
     return -1;
 }
@@ -353,7 +388,10 @@ long kw_sync_headers_within(kw_peer *p, kw_headerstore *s, const kw_chainparams 
         size_t bn = kw_msg_getheaders_build(KW_PROTOCOL_VERSION,
                                             (const uint8_t (*)[32])loc, nloc, NULL,
                                             body, sizeof body);
-        if (!bn || !kw_peer_send(p, "getheaders", body, bn)) { goto fail; }
+        if (!bn || !kw_peer_send(p, "getheaders", body, bn)) {
+            kw_logf(KW_LOG_TRACE, "[headers] getheaders was not sent");
+            goto fail;
+        }
 
         /* Read past anything that is not a headers message, answering pings. The
            socket timeout stops a silent peer, but a peer that sends one
@@ -383,6 +421,8 @@ long kw_sync_headers_within(kw_peer *p, kw_headerstore *s, const kw_chainparams 
             }
             /* and the next read gets what is left rather than the whole budget */
             left = budget_ms > 0 ? budget_ms - sync_since_ms(&b0) : 0;
+            /* 0 is "no budget" to the read, so a remainder of 0 is spent */
+            if (budget_ms > 0 && left <= 0) { spent = 1; break; }
             if (sync_since_ms(&d0) > KW_PEER_EXCHANGE_SECONDS * 1000L) {
                 kw_logf(KW_LOG_TRACE, "[headers] peer spent %d seconds not answering",
                             KW_PEER_EXCHANGE_SECONDS);
@@ -398,7 +438,11 @@ long kw_sync_headers_within(kw_peer *p, kw_headerstore *s, const kw_chainparams 
            clock. Returning -1 here would have made kwd report a failed sync where
            it has a chain to answer from. */
         if (!got && spent) break;
-        if (!got) { goto fail; }
+        if (!got) {
+            kw_logf(KW_LOG_TRACE, "[headers] no headers reply: %s",
+                    r == 0 ? "the peer closed or timed out" : r < 0 ? "a bad message" : "gave up waiting");
+            goto fail;
+        }
 
         /* Where this batch attaches. A peer answering a locator can legitimately
            start below our tip, which is what a reorganisation looks like: drop
@@ -409,7 +453,10 @@ long kw_sync_headers_within(kw_peer *p, kw_headerstore *s, const kw_chainparams 
         long at = peek_first_prev(pl, pn, first_prev)
                       ? link_height(s, first_prev, genesis, anchor_floor(s, cp))
                       : (long)s->count;
-        if (at < 0) { goto fail; }      /* builds on nothing we hold */
+        if (at < 0) {                   /* builds on nothing we hold */
+            kw_logf(KW_LOG_TRACE, "[headers] the reply attaches to nothing held above the newest anchor");
+            goto fail;
+        }
         if ((size_t)at < s->count) {
             /* A reorganisation is only one if what replaces the tail is heavier.
                Dropping first and appending after would let a single peer shorten

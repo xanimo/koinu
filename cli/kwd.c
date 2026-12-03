@@ -1031,18 +1031,8 @@ int main(int argc, char **argv)
     dial.cp = cp; dial.port = port; dial.tor = tor; dial.nnode = nnode;
     for (int i = 0; i < nnode; i++) dial.node[i] = node[i];
 
-    /* One has to answer; the rest are optional, since a peer being down is not a
-       reason to refuse to run, only a reason to compare fewer chains. */
-    int up = 0;
-    for (int i = 0; i < nnode; i++) {
-        if (peer_dial(&g_peer[i], node[i])) { g_alive[i] = 1; up++; }
-        else fprintf(stderr, "kwd: connect to %s:%d failed\n", node[i], port);
-    }
-    if (!up) { fprintf(stderr, "kwd: no peer answered\n"); return 1; }
-    if (nnode == 1)
-        fprintf(stderr, "kwd: one peer, so nothing compares its chain against "
-                        "another's by work\n");
-
+    /* Before the dial: checking a mainnet cache is seconds, and a node drops a
+       connection left idle that long often enough to fail the first sync. */
     kw_headerstore s;
     kw_headerstore_init(&s);
     if (headers_path && !kw_headerstore_load(&s, headers_path)) {
@@ -1061,6 +1051,18 @@ int main(int argc, char **argv)
             kw_headerstore_free(&s); kw_headerstore_init(&s);
         }
     }
+    /* One has to answer; the rest are optional, since a peer being down is not a
+       reason to refuse to run, only a reason to compare fewer chains. */
+    int up = 0;
+    for (int i = 0; i < nnode; i++) {
+        if (peer_dial(&g_peer[i], node[i])) { g_alive[i] = 1; up++; }
+        else fprintf(stderr, "kwd: connect to %s:%d failed\n", node[i], port);
+    }
+    if (!up) { fprintf(stderr, "kwd: no peer answered\n"); return 1; }
+    if (nnode == 1)
+        fprintf(stderr, "kwd: one peer, so nothing compares its chain against "
+                        "another's by work\n");
+
     long nh = kwd_sync(&s, cp);
     if (stop) goto done;
     if (nh < 0) { fprintf(stderr, "kwd: header sync failed\n"); goto done; }

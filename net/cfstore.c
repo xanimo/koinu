@@ -122,6 +122,9 @@ static int rd_varint(FILE *f, uint64_t *out)
 int kw_cfstore_append(const char *path, const uint8_t block_hash[32],
                       const uint8_t *filter, size_t flen)
 {
+    /* What no reader will take back is not written: one such record made
+       every later open of the cache fail. */
+    if (flen > KW_CFSTORE_MAX_FILTER) return 0;
     FILE *f = fopen(path, "ab");
     if (!f) return 0;
     int ok = 1;
@@ -252,6 +255,44 @@ static int chain_over(const char *path, size_t n, const uint8_t base[32], uint8_
     return ok;
 }
 
+/* A sync that failed before its first sidecar was written removes what it
+   appended, so the next run starts clean instead of finding an unbacked cache. */
+static long sync_fail(const char *path, int fresh)
+{
+    if (fresh) {
+        char ip[4200];
+        snprintf(ip, sizeof ip, "%s.idx", path);
+        remove(path);
+        remove(ip);
+    }
+    return -1;
+}
+
+/* The offset just past the first (n) whole records, read from the cache and
+   not the index, or -1 if it does not hold that many. */
+static long walk_offset(const char *path, size_t n)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    long at = -1;
+    if (fseek(f, 4, SEEK_SET) == 0) {
+        size_t i = 0;
+        for (; i < n; i++) {
+            uint8_t h[32];
+            uint64_t fl;
+            if (fread(h, 1, 32, f) != 32 || !rd_varint(f, &fl) ||
+                fl > KW_CFSTORE_MAX_FILTER || fseek(f, (long)fl, SEEK_CUR) != 0) break;
+        }
+        if (i == n) {
+            at = ftell(f);
+            /* fseek past the end succeeds, so the size is what says it is there */
+            if (at >= 0 && (fseek(f, 0, SEEK_END) != 0 || ftell(f) < at)) at = -1;
+        }
+    }
+    fclose(f);
+    return at;
+}
+
 long kw_cfstore_sync(kw_peer *p, const kw_headerstore *s, const char *path,
                      uint32_t base_height)
 {
@@ -266,7 +307,21 @@ long kw_cfstore_sync(kw_peer *p, const kw_headerstore *s, const char *path,
     if (!tf) have = 0;                                       /* no cache yet */
     else {
         fclose(tf);
-        if (!ensure_index(path)) return -1;                 /* present but corrupt */
+        if (!ensure_index(path)) {
+            /* A record cut short by a kill mid-append fails the index build.
+               The sidecar says how many whole records were verified, so the
+               cache is cut back to those and indexed again. */
+            long keep = 0, at;
+            uint8_t th[32], tb[32]; int thas = 0;
+            char ip[4200]; snprintf(ip, sizeof ip, "%s.idx", path);
+            if (!fh_load(path, &keep, th, tb, &thas) || keep <= 0 ||
+                (at = walk_offset(path, (size_t)keep)) < 4 ||
+                truncate(path, (off_t)at) != 0)
+                return -1;                                  /* present but corrupt */
+            remove(ip);
+            kw_logf(KW_LOG_ERROR, "dropped a torn record past the verified tip of %s", path);
+            if (!ensure_index(path)) return -1;
+        }
         have = index_count(path);
     }
     /* A cache longer than the header store is what a reorg onto a heavier but
@@ -379,54 +434,58 @@ long kw_cfstore_sync(kw_peer *p, const kw_headerstore *s, const char *path,
     uint8_t (*fh)[32] = (uint8_t (*)[32])malloc(1000 * 32);
     if (!fh) return -1;
 
+    /* Nothing cached and no sidecar yet: what a failed first chunk leaves is
+       filters nothing vouches for, which the next run refuses to open. */
+    int fresh = have == 0;
     const size_t CHUNK = 1000;
     for (size_t s0 = (size_t)have; s0 < s->count; s0 += CHUNK) {
         size_t s1 = s0 + CHUNK;
         if (s1 > s->count) s1 = s->count;
 
         uint8_t prev[32];
-        if (!kw_cf_fetch_headers(p, s, base_height, s0, s1, prev, fh)) { free(fh); return -1; }
+        if (!kw_cf_fetch_headers(p, s, base_height, s0, s1, prev, fh)) { free(fh); return sync_fail(path, fresh); }
         /* the chain before the first cached filter, knowable only here */
         if (s0 == 0 && !have_base) { memcpy(cbase, prev, 32); have_base = 1; }
         if (have_chain && memcmp(prev, chain, 32) != 0) {
             kw_logf(KW_LOG_TRACE, "[cf] filter-header chain broke at height %u",
                                         base_height + (uint32_t)s0);
-            free(fh); return -1;
+            free(fh); return sync_fail(path, fresh);
         }
         /* prev is the chain at the block before this range, so an anchor there
            is checked before a single filter of the range is trusted */
-        if (s0 > 0 && !kw_cf_anchor_ok(p->cp, base_height + (uint32_t)s0 - 1, prev)) { free(fh); return -1; }
+        if (s0 > 0 && !kw_cf_anchor_ok(p->cp, base_height + (uint32_t)s0 - 1, prev)) { free(fh); return sync_fail(path, fresh); }
         memcpy(chain, prev, 32); have_chain = 1;
 
         uint8_t body[37];
         size_t bn = kw_msg_getcfilters_build(KW_CF_TYPE_BASIC, base_height + (uint32_t)s0,
                                              s->h[s1 - 1].hash, body, sizeof body);
-        if (!bn || !kw_peer_send(p, "getcfilters", body, bn)) { free(fh); return -1; }
+        if (!bn || !kw_peer_send(p, "getcfilters", body, bn)) { free(fh); return sync_fail(path, fresh); }
 
         for (size_t k = s0; k < s1; k++) {
             const uint8_t *pl = NULL; size_t pn = 0;
-            if (!kw_peer_wait(p, "cfilter", &pl, &pn)) { free(fh); return -1; }
+            if (!kw_peer_wait(p, "cfilter", &pl, &pn)) { free(fh); return sync_fail(path, fresh); }
 
             uint8_t type, bh[32]; const uint8_t *filt; size_t flen;
-            if (!kw_msg_cfilter_parse(pl, pn, &type, bh, &filt, &flen)) { free(fh); return -1; }
-            if (type != KW_CF_TYPE_BASIC || memcmp(bh, s->h[k].hash, 32) != 0) { free(fh); return -1; }
+            if (!kw_msg_cfilter_parse(pl, pn, &type, bh, &filt, &flen)) { free(fh); return sync_fail(path, fresh); }
+            if (type != KW_CF_TYPE_BASIC || memcmp(bh, s->h[k].hash, 32) != 0) { free(fh); return sync_fail(path, fresh); }
 
             uint8_t fhash[32];
             kw_hash256(filt, flen, fhash);
             if (memcmp(fhash, fh[k - s0], 32) != 0) {
                 kw_logf(KW_LOG_TRACE, "[cf] filter commitment mismatch at height %u",
                                             base_height + (uint32_t)k);
-                free(fh); return -1;
+                free(fh); return sync_fail(path, fresh);
             }
             kw_cf_header_step(fhash, chain, chain);
-            if (!kw_cf_anchor_ok(p->cp, base_height + (uint32_t)k, chain)) { free(fh); return -1; }
+            if (!kw_cf_anchor_ok(p->cp, base_height + (uint32_t)k, chain)) { free(fh); return sync_fail(path, fresh); }
 
-            if (!kw_cfstore_append(path, bh, filt, flen)) { free(fh); return -1; }
+            if (!kw_cfstore_append(path, bh, filt, flen)) { free(fh); return sync_fail(path, fresh); }
         }
         /* the filters first, then the sidecar that vouches for them */
         if (!cache_sync_to_disk(path) || !fh_save(path, (long)s1, chain, cbase)) {
-            free(fh); return -1;
+            free(fh); return sync_fail(path, fresh);
         }
+        fresh = 0;
         kw_logf(KW_LOG_TRACE, "[cf] cached %zu/%zu filters", s1, s->count);
     }
     free(fh);
@@ -798,6 +857,9 @@ long kw_cfstore_match_range(const char *path, const kw_headerstore *s, uint32_t 
         if (mm == 1 && (size_t)n < cap) heights[n++] = base_height + (uint32_t)idx;
         idx++;
     }
+    /* Every record from (start) to the tip, or the answer is not one: an index
+       entry pointing at the end of the file read nothing and reported no match. */
+    if (idx != (size_t)cnt) { free(buf); fclose(f); return -1; }
     free(buf);
     fclose(f);
     return n;

@@ -64,7 +64,13 @@ int kw_psync_segment(kw_peer *p, uint8_t *out,
 
         char cmd[13]; const uint8_t *pl = NULL; size_t pn = 0;
         int got = 0, skipped = 0;
-        while (kw_peer_recv(p, cmd, &pl, &pn) == 1) {
+        /* The segment's clock bounds every read, not only the gap between
+           rounds: a ping inside each socket timeout otherwise held it for the
+           skip count times that timeout. */
+        for (;;) {
+            long left = (long)((deadline - now_mono()) * 1000.0);
+            if (left <= 0) goto out;
+            if (kw_peer_recv_within(p, cmd, &pl, &pn, left) != 1) break;
             if (!strcmp(cmd, "headers")) { got = 1; break; }
             if (!strcmp(cmd, "ping")) kw_peer_pong(p, pl, pn);
             if (++skipped > KW_PSYNC_SEGMENT_SKIP) goto out;

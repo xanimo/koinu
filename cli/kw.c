@@ -766,7 +766,7 @@ static long headers_sync(kw_headerstore *s, const kw_chainparams *cp, kw_peer *p
 /* A cache is a chain some peer served an earlier run, so it gets the same anchors the
    live sync applies. Without this the sync only checks heights it downloads itself,
    and a cache is by definition the heights it will not. */
-static void headers_open(kw_headerstore *s, const kw_chainparams *cp, const char *path,
+static void headers_load(kw_headerstore *s, const kw_chainparams *cp, const char *path,
                          int validate_pow)
 {
     kw_headerstore_init(s);
@@ -798,6 +798,24 @@ static void headers_open(kw_headerstore *s, const kw_chainparams *cp, const char
         kw_headerstore_free(s);
         kw_headerstore_init(s);
     }
+}
+
+/* Loaded and checked before the dial: hashing a mainnet cache is seconds, and
+   a node dropped a connection left idle that long about one time in ten. */
+static kw_headerstore g_pre;
+static int g_pre_have;
+
+static void headers_preload(const kw_chainparams *cp, const char *path, int validate_pow)
+{
+    headers_load(&g_pre, cp, path, validate_pow);
+    g_pre_have = 1;
+}
+
+static void headers_open(kw_headerstore *s, const kw_chainparams *cp, const char *path,
+                         int validate_pow)
+{
+    if (g_pre_have) { *s = g_pre; g_pre_have = 0; return; }
+    headers_load(s, cp, path, validate_pow);
 }
 
 /* seal a seed under a passphrase and write it, then print the first address */
@@ -1372,6 +1390,7 @@ static int cmd_scan(const kw_chainparams *cp, const char *path, const char *pass
        trusts anchors for, so the two fit together; asking for the whole chain does
        not, and quietly checking only the tail would be worse than being slow. */
     node = headers_parallel_fill(cp, node, port, tor, peers, headers_path, validate_pow);
+    headers_preload(cp, headers_path, validate_pow);
     kw_peer p;
     int conn = tor ? kw_peer_connect_socks5(&p, cp, node, port, 15, "127.0.0.1", 9050)
                    : kw_peer_connect(&p, cp, node, port, 15);
@@ -2076,6 +2095,7 @@ static int sweep_scan(const kw_chainparams *cp, const char *watch_arg,
     kw_watchset_add(ws, spk, spklen);
     want_trace = 1;
     node = headers_parallel_fill(cp, node, port, tor, peers, headers_path, validate_pow);
+    headers_preload(cp, headers_path, validate_pow);
 
     conn = tor ? kw_peer_connect_socks5(&p, cp, node, port, 15, "127.0.0.1", 9050)
                : kw_peer_connect(&p, cp, node, port, 15);
@@ -2383,6 +2403,7 @@ static int cmd_cfcheckpoints(const kw_chainparams *cp, const char *node, int por
     if (spacing <= 0) spacing = 10000;
     want_trace = 1;
     node = headers_parallel_fill(cp, node, port, tor, peers, headers_path, validate_pow);
+    headers_preload(cp, headers_path, validate_pow);
 
     kw_peer p;
     int conn = tor ? kw_peer_connect_socks5(&p, cp, node, port, 15, "127.0.0.1", 9050)
@@ -2463,6 +2484,7 @@ static int cmd_height(const kw_chainparams *cp, const char *node, int port, int 
     if (port <= 0) port = cp->p2p_port;
     want_trace = 1;
     node = headers_parallel_fill(cp, node, port, tor, peers, headers_path, validate_pow);
+    headers_preload(cp, headers_path, validate_pow);
     kw_peer p;
     int conn = tor ? kw_peer_connect_socks5(&p, cp, node, port, 15, "127.0.0.1", 9050)
                    : kw_peer_connect(&p, cp, node, port, 15);
@@ -2915,6 +2937,7 @@ static int cmd_outpoint(const kw_chainparams *cp, const char *watch_arg, const c
     kw_watchset_add(ws, spk, spklen);
     want_trace = 1;
     node = headers_parallel_fill(cp, node, port, tor, peers, headers_path, validate_pow);
+    headers_preload(cp, headers_path, validate_pow);
     kw_peer p;
     int conn = tor ? kw_peer_connect_socks5(&p, cp, node, port, 15, "127.0.0.1", 9050)
                    : kw_peer_connect(&p, cp, node, port, 15);
