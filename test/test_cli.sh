@@ -970,6 +970,41 @@ fi
 ./kw 2>&1 | grep -q -- "--spacing N" \
     || { echo "FAIL: usage does not offer --spacing" >&2; exit 1; }
 
+# A secret with no trailing newline. The reader returned at eof without
+# terminating it, so a short passphrase was sealed with heap bytes after it and
+# the keystore opened with nothing.
+printf 'legal winner thank year wave sausage worth useful legal winner thank yellow\n' > "$WORK/eofm"
+printf 'abcd' > "$WORK/eofp"
+printf 'abcd\n' > "$WORK/eofpn"
+./kw --regtest restore --keystore "$WORK/eof.ks" --mnemonic "@$WORK/eofm" \
+     --passphrase "@$WORK/eofp" >/dev/null 2>&1 \
+    || { echo "FAIL: restore with an unterminated passphrase file" >&2; exit 1; }
+EA=$(./kw --regtest address --keystore "$WORK/eof.ks" --passphrase "@$WORK/eofp" 2>/dev/null)
+EB=$(./kw --regtest address --keystore "$WORK/eof.ks" --passphrase "@$WORK/eofpn" 2>/dev/null)
+[ -n "$EA" ] && [ "$EA" = "$EB" ] \
+    || { echo "FAIL: a passphrase file with no newline sealed something else" >&2; exit 1; }
+printf 'abcd' | ./kw --regtest address --keystore "$WORK/eof.ks" --passphrase - >/dev/null 2>&1 \
+    || { echo "FAIL: a piped passphrase with no newline does not open" >&2; exit 1; }
+
+# --account reaches scan, sign and psbt, so an address kw hands out for
+# account 1 is one kw can spend from
+A1S=$(./kw --regtest address --keystore "$WORK/eof.ks" --passphrase "@$WORK/eofpn" --account 1 --spk)
+./test/mkutxos "$WORK/eof.ks.utxos" "$A1S" 50000000000 10
+./kw --regtest sign --keystore "$WORK/eof.ks" --passphrase "@$WORK/eofpn" --account 1 \
+     --to "$EA:1" 2>/dev/null | grep -q "^change m/44'/1'/1'/1/" \
+    || { echo "FAIL: sign --account 1 cannot spend an account 1 coin" >&2; exit 1; }
+if ./kw --regtest sign --keystore "$WORK/eof.ks" --passphrase "@$WORK/eofpn" \
+        --to "$EA:1" >/dev/null 2>&1; then
+    echo "FAIL: account 0 signed for an account 1 coin" >&2; exit 1
+fi
+
+# the daemon client sent stack past its request buffer when the arguments
+# were longer than it
+LONG=$(head -c 600 /dev/zero | tr '\0' a)
+if ./kw outpoint --daemon "$WORK/nosock" --watch "$LONG" --outpoint "$LONG" --since 1 >/dev/null 2>&1; then
+    echo "FAIL: an over-long daemon request was sent" >&2; exit 1
+fi
+
 echo "cli ok: new/address round trip, index varies, wrong passphrase and clobber refused, sign deterministic, change rotates between spends and past spent addresses, too many inputs refused, --input amounts checked against the set, amounts bounded, one spelling per outpoint, no empty passphrase, broadcast needs --yes, journaled once per spend, send decodes and confirms, cosign 2-of-2 bound to its key, psbt roles agree with cosign, a seed passphrase makes another wallet from the same words, backup verify checks a phrase without revealing it, a threshold of shares restores the wallet and fewer restore nothing, codex32 the same in base32, a psbt built from an xpub and signed without a socket, sign --raw pipes into send, cfcheckpoints refuses --since"
 echo "  an OP_RETURN carrying the change hash160 is not called mine, and a wallet"
 echo "  made with a non-ascii seed passphrase is reachable but not makeable"

@@ -74,6 +74,7 @@ static void usage(void)
       "  address  --keystore PATH [--passphrase @FILE|-] [--account N]\n"
       "                                          [--index N] [--change] [--spk]\n"
       "  scan     --keystore PATH [--passphrase @FILE|-] --node HOST [--port N]\n"
+      "           [--account N]   (also sign, psbt build, psbt sign; default 0)\n"
       "           or --xpub XPUB (watch only, no keys on this machine)\n"
       "           [--tor] [--cf|--spv] [--gap N] [--utxos PATH] [--validate-pow]\n"
       "           [--since HEIGHT]    (default: the wallet's birthday)\n"
@@ -330,7 +331,8 @@ static ssize_t read_line_fd(int fd, char *buf, size_t cap)
         char ch;
         ssize_t r = read(fd, &ch, 1);
         if (r < 0) { if (errno == EINTR) continue; return -1; }
-        if (r == 0) return n ? (ssize_t)n : -1;  /* eof */
+        /* eof ends the line like a newline does, so the NUL below is written */
+        if (r == 0) { if (!n) return -1; break; }
         if (ch == '\n') break;
         if (n + 1 >= cap) return -2;             /* longer than any real secret */
         buf[n++] = ch;
@@ -637,6 +639,9 @@ static int open_seed(const char *path, const char *pass_arg, uint8_t seed[64])
 
 static const char *g_nodes[8];
 static int g_nnodes = 0;
+
+/* --account, for every command that derives under m/44'/coin'/account'. */
+static uint32_t g_account = 0;
 static char g_seed_ips[8][KW_SEED_ADDRLEN];
 
 /* Without any --node, resolve the chain's DNS seeds into g_nodes so the
@@ -1015,7 +1020,11 @@ static int cmd_restore(const kw_chainparams *cp, const char *path,
     kw_secure_keep(seed, sizeof seed);
     /* Checked: on a failure the buffer is whatever was on the stack, and sealing
        that under a mnemonic gives a keystore the mnemonic does not restore. */
-    if (!raw_seedpass && !seedpass_ok(seedpass, 1)) { kw_secure_zero(mnem, sizeof mnem); return 1; }
+    if (!raw_seedpass && !seedpass_ok(seedpass, 1)) {
+        secret_free(mnem); secret_free(seedpass);
+        kw_secure_forget(seed, sizeof seed);
+        return 1;
+    }
     if (!(raw_seedpass ? kw_bip39_to_seed_raw(mnem, seedpass ? seedpass : "", seed)
                        : kw_bip39_to_seed(mnem, seedpass ? seedpass : "", seed))) {
         kw_secure_forget(seed, sizeof seed);
@@ -1138,7 +1147,7 @@ static kw_scan_addr *derive_watch(const kw_chainparams *cp, const kw_bip32_key *
             kw_scan_addr *e = &t[(size_t)chg * per_chain + i];
             kw_bip32_key k;
             uint8_t pub[33];
-            if (kw_bip44_derive(master, cp->bip44_coin, 0, (uint32_t)chg, (uint32_t)i, &k) &&
+            if (kw_bip44_derive(master, cp->bip44_coin, g_account, (uint32_t)chg, (uint32_t)i, &k) &&
                 kw_bip32_pubkey(&k, pub)) {
                 kw_hash160(pub, 33, e->h160);
                 h160_to_spk(e->h160, e->spk);
@@ -1591,6 +1600,7 @@ static int cmd_sign(const kw_chainparams *cp, const char *path, const char *pass
 
     /* destination up front, so auto selection knows the target */
     char tob[160];
+    if (strlen(to_arg) >= sizeof tob) { fprintf(stderr, "kw: --to is too long\n"); return 2; }
     snprintf(tob, sizeof tob, "%s", to_arg);
     /* Exactly two fields, through the splitter written for this: strtok folds an
        empty one and stops at the count asked for, so ADDR::5 read as ADDR:5 and
@@ -1690,7 +1700,7 @@ static int cmd_sign(const kw_chainparams *cp, const char *path, const char *pass
                                     "they are taken as given;\n    a wrong one is paid to "
                                     "the miner\n");
             }
-            if (!kw_bip44_derive(&master, cp->bip44_coin, 0, 0, index, &inkeys[nin])) {
+            if (!kw_bip44_derive(&master, cp->bip44_coin, g_account, 0, index, &inkeys[nin])) {
                 fprintf(stderr, "kw: cannot derive input %d\n", i); goto out;
             }
             uint8_t pub[33], h[20];
@@ -1749,7 +1759,7 @@ static int cmd_sign(const kw_chainparams *cp, const char *path, const char *pass
         int m = 0;
         for (int chg = 0; chg <= 1; chg++)
             for (int i = 0; i < derive_n; i++) {
-                if (!kw_bip44_derive(&master, cp->bip44_coin, 0, (uint32_t)chg, (uint32_t)i, &keymap[m])) continue;
+                if (!kw_bip44_derive(&master, cp->bip44_coin, g_account, (uint32_t)chg, (uint32_t)i, &keymap[m])) continue;
                 uint8_t pub[33];
                 if (!kw_bip32_pubkey(&keymap[m], pub)) continue;
                 kw_hash160(pub, 33, h160map[m]);
@@ -1827,7 +1837,7 @@ static int cmd_sign(const kw_chainparams *cp, const char *path, const char *pass
             uint32_t ci = kw_change_index(&master, cp, have_us ? us : NULL, jpath, change_scan, &cx);
             if (cx) fprintf(stderr, "kw: all %d change indices used, reusing 0\n", change_scan);
             kw_bip32_key ck;
-            if (!kw_bip44_derive(&master, cp->bip44_coin, 0, 1, ci, &ck)) { fprintf(stderr, "kw: cannot derive change\n"); goto out; }
+            if (!kw_bip44_derive(&master, cp->bip44_coin, g_account, 1, ci, &ck)) { fprintf(stderr, "kw: cannot derive change\n"); goto out; }
             uint8_t cpub[33], ch[20];
             if (!kw_bip32_pubkey(&ck, cpub)) {
                 fprintf(stderr, "kw: cannot derive the change public key\n");
@@ -1837,7 +1847,7 @@ static int cmd_sign(const kw_chainparams *cp, const char *path, const char *pass
             h160_to_spk(ch, cspk); cl = 25;
             kw_address_p2pkh(cpub, cp->p2pkh, caddr, sizeof caddr);
             kw_secure_zero(&ck, sizeof ck);
-            sign_out(raw_only, "change m/44'/%u'/0'/1/%u\n", cp->bip44_coin, ci);
+            sign_out(raw_only, "change m/44'/%u'/%u'/1/%u\n", cp->bip44_coin, g_account, ci);
         }
         if (!kw_tx_add_output(tx, change, cspk, cl)) { fprintf(stderr, "kw: add change\n"); goto out; }
         if (cl == 25) { memcpy(change_spk, cspk, 25); change_spklen = 25; }
@@ -2513,6 +2523,10 @@ static long cfheaders_from(const char *sock, uint32_t from, uint32_t count,
     if (fd < 0) { fprintf(stderr, "kw: socket\n"); return -1; }
     struct sockaddr_un sa; memset(&sa, 0, sizeof sa);
     sa.sun_family = AF_UNIX;
+    if (strlen(sock) >= sizeof sa.sun_path) {
+        fprintf(stderr, "kw: socket path is longer than %zu bytes\n", sizeof sa.sun_path - 1);
+        close(fd); return -1;
+    }
     snprintf(sa.sun_path, sizeof sa.sun_path, "%s", sock);
     if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
         fprintf(stderr, "kw: cannot reach daemon at %s\n", sock); close(fd); return -1;
@@ -2527,7 +2541,8 @@ static long cfheaders_from(const char *sock, uint32_t from, uint32_t count,
     int rn = snprintf(req, sizeof req, "cfheaders %u %u\n", from, count);
     if (rn <= 0 || write(fd, req, (size_t)rn) != rn) { close(fd); return -1; }
 
-    size_t cap = (size_t)count * 72 + 256, len = 0;
+    /* a line is a height of up to 10 digits, a space, 64 hex and a newline */
+    size_t cap = (size_t)count * 76 + 256, len = 0;
     char *buf = (char *)malloc(cap);
     if (!buf) { close(fd); fprintf(stderr, "kw: out of memory\n"); return -1; }
     for (;;) {
@@ -2550,6 +2565,13 @@ static long cfheaders_from(const char *sock, uint32_t from, uint32_t count,
     unsigned got_from = 0, got_n = 0;
     if (sscanf(buf, "0 %u %u", &got_from, &got_n) != 2 || got_n > count) {
         fprintf(stderr, "kw: %s sent a header line kw cannot read\n", sock);
+        free(buf); return -1;
+    }
+    /* The range asked for, or nothing: a genuine anchored header from another
+       height would otherwise pass as a check of this one. */
+    if (got_from != from) {
+        fprintf(stderr, "kw: %s was asked for headers from %u and answered from %u\n",
+                sock, from, got_from);
         free(buf); return -1;
     }
     *first = got_from;
@@ -2601,6 +2623,10 @@ static long cffilters_check(const char *sock, uint32_t from, uint32_t count,
     if (fd < 0) { fprintf(stderr, "kw: socket\n"); return -1; }
     struct sockaddr_un sa; memset(&sa, 0, sizeof sa);
     sa.sun_family = AF_UNIX;
+    if (strlen(sock) >= sizeof sa.sun_path) {
+        fprintf(stderr, "kw: socket path is longer than %zu bytes\n", sizeof sa.sun_path - 1);
+        close(fd); return -1;
+    }
     snprintf(sa.sun_path, sizeof sa.sun_path, "%s", sock);
     if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
         fprintf(stderr, "kw: cannot reach daemon at %s\n", sock); close(fd); return -1;
@@ -2825,17 +2851,37 @@ static int outpoint_via_daemon(const char *sock, const char *watch, const char *
     if (fd < 0) { fprintf(stderr, "kw: socket\n"); return 1; }
     struct sockaddr_un sa; memset(&sa, 0, sizeof sa);
     sa.sun_family = AF_UNIX;
+    if (strlen(sock) >= sizeof sa.sun_path) {
+        fprintf(stderr, "kw: socket path is longer than %zu bytes\n", sizeof sa.sun_path - 1);
+        close(fd); return 1;
+    }
     snprintf(sa.sun_path, sizeof sa.sun_path, "%s", sock);
     if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
         fprintf(stderr, "kw: cannot reach daemon at %s\n", sock); close(fd); return 1;
     }
+    /* One token each: a space or newline would shift kwd's fields. */
+    if (!watch || !op || !*watch || !*op ||
+        strpbrk(watch, " \t\r\n") || strpbrk(op, " \t\r\n")) {
+        fprintf(stderr, "kw: bad --watch or --outpoint\n"); close(fd); return 2;
+    }
     char req[512];
     int rn = snprintf(req, sizeof req, "outpoint %s %s %ld\n", watch, op, since);
-    if (rn <= 0 || write(fd, req, (size_t)rn) != rn) { close(fd); return 1; }
+    /* snprintf returns the untruncated length */
+    if (rn <= 0 || rn >= (int)sizeof req) {
+        fprintf(stderr, "kw: --watch or --outpoint is too long\n"); close(fd); return 2;
+    }
+    if (write(fd, req, (size_t)rn) != rn) { close(fd); return 1; }
+    /* A daemon that accepts and never answers does not hold kw forever. */
+    struct timeval tv = { 150, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     char rep[256]; ssize_t r = read(fd, rep, sizeof rep - 1); close(fd);
     if (r <= 0) { fprintf(stderr, "kw: no reply from daemon\n"); return 1; }
     rep[r] = '\0';
-    int rc = atoi(rep);
+    /* "<digit> text": atoi read a reply with no code as 0, which is "unspent". */
+    if (rep[0] < '0' || rep[0] > '9' || rep[1] != ' ') {
+        fprintf(stderr, "kw: daemon sent a reply kw cannot read\n"); return 1;
+    }
+    int rc = rep[0] - '0';
     char *sp = strchr(rep, ' ');
     put_untrusted(stdout, sp ? sp + 1 : rep);  /* reply text carries its own newline */
     return rc;
@@ -3725,7 +3771,11 @@ static int backup_verify(const kw_chainparams *cp, const char *path, int raw_see
 
     uint8_t typed[64];
     kw_secure_keep(typed, sizeof typed);
-    if (!raw_seedpass && !seedpass_ok(seedpass, 1)) { kw_secure_forget(typed, sizeof typed); return 1; }
+    if (!raw_seedpass && !seedpass_ok(seedpass, 1)) {
+        secret_free(mnem); secret_free(seedpass);
+        kw_secure_forget(typed, sizeof typed);
+        return 1;
+    }
     int ok = raw_seedpass ? kw_bip39_to_seed_raw(mnem, seedpass ? seedpass : "", typed)
                           : kw_bip39_to_seed(mnem, seedpass ? seedpass : "", typed);
     secret_free(mnem);
@@ -4349,7 +4399,7 @@ static int psbt_build(const kw_chainparams *cp, const char *path, const char *pa
         if (!open_seed(path, pass_arg, seed)) { kw_secure_forget(seed, sizeof seed); goto out; }
         kw_secure_keep(&master, sizeof master);
         kw_secure_keep(&prv, sizeof prv);
-        snprintf(apath, sizeof apath, "m/44'/%u'/0'", cp->bip44_coin);
+        snprintf(apath, sizeof apath, "m/44'/%u'/%u'", cp->bip44_coin, g_account);
         if (!kw_bip32_from_seed(seed, sizeof seed, cp->bip32, &master) ||
             !kw_bip32_derive_path(&master, apath, &prv) ||
             !kw_bip32_neuter(&prv, &acct)) {
@@ -4569,7 +4619,7 @@ static int psbt_sign_keystore(const kw_chainparams *cp, const char *path,
     for (int chg = 0; chg <= 1; chg++)
         for (int i = 0; i < gap; i++) {
             uint8_t pub[33];
-            if (!kw_bip44_derive(&master, cp->bip44_coin, 0, (uint32_t)chg, (uint32_t)i, &keys[m]))
+            if (!kw_bip44_derive(&master, cp->bip44_coin, g_account, (uint32_t)chg, (uint32_t)i, &keys[m]))
                 continue;
             if (!kw_bip32_pubkey(&keys[m], pub)) continue;
             kw_hash160(pub, 33, h160[m]);
@@ -4689,7 +4739,18 @@ static int psbt_sign_keystore(const kw_chainparams *cp, const char *path,
             uint8_t pub[33], sig[KW_EC_SIG_DER_MAX + 1], ss[KW_TX_SCRIPTSIG_MAX];
             size_t siglen = sizeof sig, sl = 0;
 
-            if (!kw_psbt_get_sig(p, i, 0, pub, sig, &siglen)) {
+            /* The slot under this key: one planted under another key sits
+               at 0 and is not a spend. */
+            uint8_t mypub[33];
+            size_t ns = kw_psbt_nsigs(p, i), slot;
+            int have = 0;
+            if (!kw_ec_pubkey(keys[j].key + 1, mypub)) goto out;
+            for (slot = 0; slot < ns && !have; slot++) {
+                siglen = sizeof sig;
+                if (kw_psbt_get_sig(p, i, slot, pub, sig, &siglen) &&
+                    memcmp(pub, mypub, 33) == 0) have = 1;
+            }
+            if (!have) {
                 fprintf(stderr, "kw: input %zu signed and then had no signature\n", i);
                 goto out;
             }
@@ -4782,8 +4843,8 @@ static int psbt_sign_keystore(const kw_chainparams *cp, const char *path,
                 for (int t = 0; t < m; t++)
                     if (memcmp(h160[t], oh, 20) == 0) { j = t; break; }
             if (j >= 0)
-                snprintf(mine, sizeof mine, " (this wallet, m/44'/%u'/0'/%d/%d)",
-                         cp->bip44_coin, hchg[j], hidx[j]);
+                snprintf(mine, sizeof mine, " (this wallet, m/44'/%u'/%u'/%d/%d)",
+                         cp->bip44_coin, g_account, hchg[j], hidx[j]);
             else
                 mine[0] = 0;
 
@@ -5302,6 +5363,7 @@ int main(int argc, char **argv)
        rng does. Without this check a machine with no getrandom, which is a seccomp
        filter and no /dev/urandom away, would run every command with the context down.
        kwui has always checked; this did not. */
+    g_account = account;
     if (!kw_ec_start()) { fprintf(stderr, "kw: no entropy, so no curve context\n"); return 1; }
     const kw_chainparams *cp = chain_for(net);
     /* No --node: the dns seeds supply the peers. Gated on the command needing one
