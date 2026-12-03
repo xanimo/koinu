@@ -277,6 +277,14 @@ peer has to beat it rather than differ from it. Each candidate's work is checked
 its own validator pool, so one peer's bad header does not discard another's chain.
 A fork below an anchor is refused rather than weighed.
 
+A header cache is checked when it is loaded: every record's stored hash against
+its own header, each record's link to the one below, and every anchor height
+against the hash this release pins. What the cache cannot show is work. It keeps
+80-byte headers and no merged-mining proofs, so a record above the newest anchor
+is taken at the nBits it claims, and whoever can write the cache file can append
+headers that were never mined and have them weighed as the chain already held.
+Peers do not outvote that. `--validate-pow` ignores the cache.
+
 ### Not verified
 
 Work is compared among the peers reached, not against the chain with the most work
@@ -453,8 +461,11 @@ psbt carrying fields koinu cannot represent is refused rather than parsed with
 those fields dropped, since a combiner that silently discards what it does not
 understand loses the other party's data.
 
-The journal, the utxo set and its scan metadata are 0600 and written through a
-temp file and a rename, since all three name amounts, heights and addresses. The
+The utxo set and its scan metadata are 0600 and written through a temp file and
+a rename, since both name amounts, heights and addresses. The journal names the
+same things and is appended in place: it is created 0600, and an existing one is
+refused if it is a symlink, not a regular file or another user's, and is set
+back to 0600 if it has group or other bits. The
 utxo set carries its own count, so a file cut short refuses to load rather than
 loading as a smaller balance.
 

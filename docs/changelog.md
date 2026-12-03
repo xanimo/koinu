@@ -2,6 +2,64 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A secret read from `@FILE` or `-` with no trailing newline was used
+  unterminated. A passphrase of one to four bytes was sealed with heap bytes
+  after it, so `kw restore` and `kw new` wrote a keystore that opened with
+  nothing, and a WIF read that way was "bad wif". The reader terminates at eof.
+- `kw address --account N` and `kw export xpub --account N` handed out addresses
+  that `scan`, `sign`, `psbt build` and `psbt sign` could not reach, since those
+  derived account 0. `--account` reaches all of them.
+- `kw psbt sign --keystore` finalized from partial-signature slot 0. A psbt
+  arriving with a signature under another key on a wallet input came back
+  reported as signed with a scriptSig that is not a spend. The slot under the
+  wallet's own key is used.
+- `kw_sync_headers_best_within` gave the whole remaining budget to each peer in
+  turn and counted one that spent it as agreeing, so a first node answering only
+  pings kept kwd on a stale tip with an honest node connected and never asked.
+  Each peer gets a share, a share spent with nothing appended is not a
+  candidate, and a remainder of 0 is never passed down as "no budget", which ran
+  a 2500 ms call for 17.9 s.
+- A cached header's stored hash was compared with its own header only at anchor
+  heights and above the newest one. Editing one record's hash and the next
+  record's prev named another block at that height, and the unfiltered paths
+  reported from it. `kw_sync_anchors_ok` hashes every record, split across the
+  cores. kw and kwd check the cache before they dial: checked after, a node
+  dropped the connection left idle for it in 10 of 16 mainnet syncs on one
+  core, and in none of 16 once the order changed. A header sync that fails on
+  its first reply says why under trace.
+- `kw_cfstore_match_range` reported no match when an index entry pointed at the
+  end of the cache. A range walk that does not reach the tip fails.
+- A cfilter over 4 MiB was appended and no reader would open the cache again,
+  and a record cut short by a kill failed the index build before the tail drop
+  could run. An oversize filter is refused before the append, a torn record is
+  cut back to the sidecar's count, and a first sync that fails removes what it
+  wrote.
+- One header whose prev is genesis made the sync copy and weigh the whole store,
+  725 MB on mainnet. A link below the newest anchor is refused, and one at the
+  anchor itself is followed, which a single-peer sync refused.
+- `kw_psync_segment` read its 300 second limit only between rounds. Every read
+  is bounded by it.
+- `kw cfcheck` accepted headers from a height other than the one asked for, so a
+  genuine anchored header from elsewhere passed as a check of the range. Its
+  line buffer was a byte per line short at seven-digit heights.
+- `kw outpoint --daemon` wrote stack past its request buffer when `--watch` and
+  `--outpoint` were longer than it, read a reply with no status as "unspent",
+  and waited forever on a daemon that never answered.
+- kwd bounded each write of a reply and not the reply, so a reader taking a byte
+  at a time held the accept loop. One deadline per reply.
+- kwui left the terminal raw on SIGINT, SIGTERM and SIGHUP, and read the send
+  passphrase in raw mode, where a backspace is a byte of it.
+- The journal's append followed a symlink and kept the mode of a file created by
+  someone else. A torn last line made change selection ignore the whole journal
+  and hand index 0 out again.
+- `kw_scrypt` bounded r and p separately, and 128*r*p wraps a 32-bit `size_t`
+  at r=1024 p=32768 into a heap overflow. `kw_bip32_ckd_*` wrapped depth 255 to
+  0. `kw_psbt_parse` took an empty global transaction. `kw_base58_encode`,
+  `kw_slip39_decode`, `kw_slip39_encode` and `kw_codex32_decode` left key and
+  share material on the stack.
+
 ### Changed
 
 - `docs/threat-model.md` records what a second node buys a consumer that
