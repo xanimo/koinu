@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-03
+
+An audit of the wallet, the daemon and the network half, each finding
+reproduced before it was fixed. Two lose access to coins: a passphrase read
+from a file with no trailing newline, and `--account`.
+
 ### Fixed
 
 - A secret read from `@FILE` or `-` with no trailing newline was used
@@ -74,6 +80,9 @@
   object that has ever existed.
 - Filter-header anchors run to 6483419. All 647 multiples are byte-identical,
   6480000 is new, and the block table is exact at 260 entries.
+
+
+**Full Changelog**: https://github.com/xanimo/koinu/compare/v0.6.2...v0.6.3
 
 ## [0.6.2] - 2026-11-29
 
