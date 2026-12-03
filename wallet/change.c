@@ -32,7 +32,10 @@ static uint32_t change_pick(const kw_chainparams *cp, const kw_utxoset *us,
        short-circuit that left this unset would hand kw_journal_free whatever
        the stack held. */
     j = kw_journal_new();
-    have_j = j && journal && kw_journal_load(j, journal);
+    /* Whatever loaded counts: entries read before a bad line still name used
+       indexes, and dropping them hands a used change address out again. */
+    have_j = j && journal;
+    if (have_j) (void)kw_journal_load(j, journal);
 
     for (i = 0; i < n; i++) {
         uint8_t pub[33], h[20];

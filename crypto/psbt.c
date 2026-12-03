@@ -454,7 +454,8 @@ int kw_psbt_parse(const uint8_t *in, size_t len, kw_psbt *p)
         if (got < 0) goto bad;
         if (got == 0) break;
         if (k[0] != PSBT_GLOBAL_UNSIGNED_TX || kl != 1 || have_tx) goto bad;
-        if (kw_tx_parse(v, vl, &p->tx) != vl) goto bad;
+        /* kw_tx_parse fails with 0, which an empty value would equal */
+        if (!vl || kw_tx_parse(v, vl, &p->tx) != vl) goto bad;
         for (size_t i = 0; i < p->tx.nin; i++)
             if (p->tx.vin[i].scriptlen) goto bad;   /* must be unsigned */
         have_tx = 1;

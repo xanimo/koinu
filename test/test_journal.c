@@ -131,6 +131,27 @@ int main(void)
     kw_journal_free(j);
     unlink(path);
 
+    /* an append cut short leaves a last line with no newline: the entries
+       before it still load, and the next record cuts it off instead of being
+       glued to it */
+    if (!kw_journal_record(path, &out)) bad("record() to a fresh journal");
+    f = fopen(path, "a");
+    if (f) { fprintf(f, "1757000000 out 1111"); fclose(f); }
+    if (!(j = kw_journal_new())) return 1;
+    if (!kw_journal_load(j, path) || kw_journal_count(j) != 1)
+        bad("a torn last line hid the entries before it");
+    kw_journal_free(j);
+    {
+        kw_journal_entry two = out;
+        two.vout = out.vout + 1;
+        if (!kw_journal_record(path, &two)) bad("record() after a torn line");
+    }
+    if (!(j = kw_journal_new())) return 1;
+    if (!kw_journal_load(j, path) || kw_journal_count(j) != 2)
+        bad("the entry after a torn line did not load");
+    kw_journal_free(j);
+    unlink(path);
+
     if (fail) return 1;
     printf("journal ok: round trip, direction and vout in the dedup key, record() is\n"
            "  append-unless-present, 0600, and three malformed files refused\n");

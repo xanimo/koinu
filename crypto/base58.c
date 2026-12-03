@@ -42,12 +42,14 @@ size_t kw_base58_encode(const uint8_t *in, size_t inlen, char *out, size_t outca
     while (it < size && digits[it] == 0) it++;
 
     size_t n = zeros + (size - it);
-    if (n + 1 > outcap) return 0;
+    if (n + 1 > outcap) { kw_secure_zero(digits, sizeof digits); return 0; }
 
     size_t k = 0;
     for (size_t i = 0; i < zeros; i++) out[k++] = '1';
     for (; it < size; it++) out[k++] = B58[digits[it]];
     out[k] = '\0';
+    /* this encodes WIF and xprv, so the digits are key material */
+    kw_secure_zero(digits, sizeof digits);
     return k;
 }
 

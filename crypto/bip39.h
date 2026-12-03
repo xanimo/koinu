@@ -37,8 +37,8 @@ int kw_bip39_to_entropy(const char *mnemonic, uint8_t *out, size_t outcap, size_
    however they were spaced on the way in, so a phrase that kw_bip39_check
    accepts and the seed it yields cannot disagree. Returns 1 on success. */
 /* The BIP39 seed for (mnemonic) under (passphrase). Returns 1, or 0 on a
-   mnemonic that does not check out or a passphrase holding a byte at or above
-   0x80.
+   mnemonic holding a word outside the list or a passphrase holding a byte at
+   or above 0x80. The checksum is kw_bip39_check's to verify, not this.
 
    BIP39 hashes the NFKD form of both. This hashes the bytes given, so a
    passphrase outside ASCII derived a seed no other implementation derives: a

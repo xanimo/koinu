@@ -53,6 +53,10 @@ int main(void)
             "4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56"
             "a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d", 64)) return 1;
 
+    /* r*p is bounded as a product: each factor in bounds still wraps 128*r*p */
+    if (kw_scrypt((const uint8_t *)"", 0, (const uint8_t *)"", 0, 2, 1u << 20, 1u << 10, out, 64))
+        { fprintf(stderr, "FAIL: scrypt took r*p = 2^30\n"); return 1; }
+
     /* RFC 7914 section 12, the four scrypt vectors */
     if (!kw_scrypt((const uint8_t *)"", 0, (const uint8_t *)"", 0, 16, 1, 1, out, 64))
         { fprintf(stderr, "FAIL: scrypt N=16 call\n"); return 1; }

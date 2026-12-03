@@ -334,8 +334,10 @@ static int rs1024_verify(uint8_t ext, const uint16_t *w, size_t nw)
 {
     uint16_t v[17 + KW_SLIP39_MAX_WORDS];
     size_t n = rs1024_values(ext, w, nw, v);
+    int ok = rs1024_polymod(v, n) == 1;
 
-    return rs1024_polymod(v, n) == 1;
+    kw_secure_zero(v, sizeof v);
+    return ok;
 }
 
 static void rs1024_create(uint8_t ext, const uint16_t *w, size_t nw, uint16_t *out)
@@ -348,6 +350,7 @@ static void rs1024_create(uint8_t ext, const uint16_t *w, size_t nw, uint16_t *o
     for (i = 0; i < CHECK_WORDS; i++) v[n + i] = 0;
     pm = rs1024_polymod(v, n + CHECK_WORDS) ^ 1;
     for (i = 0; i < CHECK_WORDS; i++) out[i] = (uint16_t)((pm >> (10 * (2 - i))) & 1023);
+    kw_secure_zero(v, sizeof v);
 }
 
 /* The list is alphabetical and no word is a prefix of another, so a word that
@@ -411,9 +414,20 @@ static size_t value_bytes(size_t nw)
     return (padded - padding) / 8;
 }
 
+static kw_slip39_err slip39_decode(const char *mnemonic, kw_slip39_share *out, uint16_t *w);
+
+/* The words are the share, so the caller-side copy is wiped on every return. */
 kw_slip39_err kw_slip39_decode(const char *mnemonic, kw_slip39_share *out)
 {
     uint16_t w[KW_SLIP39_MAX_WORDS];
+    kw_slip39_err err = slip39_decode(mnemonic, out, w);
+
+    kw_secure_zero(w, sizeof w);
+    return err;
+}
+
+static kw_slip39_err slip39_decode(const char *mnemonic, kw_slip39_share *out, uint16_t *w)
+{
     size_t nw = 0, n, padding, bit, k;
     uint64_t hdr;
     uint8_t ext;
@@ -460,9 +474,21 @@ kw_slip39_err kw_slip39_decode(const char *mnemonic, kw_slip39_share *out)
     return KW_SLIP39_OK;
 }
 
+static kw_slip39_err slip39_encode(const kw_slip39_share *s, char *out, size_t outcap,
+                                   uint16_t *w);
+
 kw_slip39_err kw_slip39_encode(const kw_slip39_share *s, char *out, size_t outcap)
 {
     uint16_t w[KW_SLIP39_MAX_WORDS];
+    kw_slip39_err err = slip39_encode(s, out, outcap, w);
+
+    kw_secure_zero(w, sizeof w);
+    return err;
+}
+
+static kw_slip39_err slip39_encode(const kw_slip39_share *s, char *out, size_t outcap,
+                                   uint16_t *w)
+{
     size_t nw, vwords, padding, bit, k, used = 0;
     uint64_t hdr;
     int b;

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 kw_journal *kw_journal_new(void)
@@ -64,6 +65,8 @@ int kw_journal_load(kw_journal *j, const char *path)
     int ok = 1;
     while (fgets(line, sizeof line, f)) {
         if (line[0] == '\n' || line[0] == '#') continue;
+        /* A last line with no newline is an append cut short, not an entry. */
+        if (!strchr(line, '\n') && feof(f)) break;
         kw_journal_entry e;
         memset(&e, 0, sizeof e);
         char dir[8], txid[80];
@@ -106,8 +109,30 @@ int kw_journal_append(const char *path, const kw_journal_entry *e)
        write pays for the directory sync. */
     int created = 1;
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_APPEND, 0600);
-    if (fd < 0) { created = 0; fd = open(path, O_WRONLY | O_APPEND, 0600); }
-    if (fd < 0) return 0;
+    if (fd < 0) {
+        /* An existing journal has to be ours, a regular file, and private. */
+        struct stat st;
+        created = 0;
+        fd = open(path, O_RDWR | O_APPEND | O_NOFOLLOW);
+        if (fd < 0) return 0;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+            ((st.st_mode & 077) && fchmod(fd, 0600) != 0)) {
+            close(fd);
+            return 0;
+        }
+        /* Cut a torn last line off, or this entry would be glued to it. */
+        if (st.st_size > 0) {
+            char tail[512];
+            off_t from = st.st_size > (off_t)sizeof tail ? st.st_size - (off_t)sizeof tail : 0;
+            ssize_t got = pread(fd, tail, (size_t)(st.st_size - from), from);
+            if (got <= 0) { close(fd); return 0; }
+            if (tail[got - 1] != '\n') {
+                ssize_t k = got;
+                while (k > 0 && tail[k - 1] != '\n') k--;
+                if ((k == 0 && from > 0) || ftruncate(fd, from + k) != 0) { close(fd); return 0; }
+            }
+        }
+    }
     size_t off = 0, len = (size_t)n;
     int ok = 1;
     while (off < len) {

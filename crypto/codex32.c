@@ -216,10 +216,24 @@ static int charval(char c)
     return p ? (int)(p - CHARSET) : -1;
 }
 
+static kw_codex32_err codex32_decode(const char *s, kw_codex32 *out, uint8_t *data,
+                                     char *low, size_t lowcap);
+
+/* Both copies are the share, so they are wiped on every return. */
 kw_codex32_err kw_codex32_decode(const char *s, kw_codex32 *out)
 {
     uint8_t data[KW_CODEX32_MAX_SYM + CHECK_LONG];
     char low[KW_CODEX32_MAX_LEN];
+    kw_codex32_err err = codex32_decode(s, out, data, low, sizeof low);
+
+    kw_secure_zero(data, sizeof data);
+    kw_secure_zero(low, sizeof low);
+    return err;
+}
+
+static kw_codex32_err codex32_decode(const char *s, kw_codex32 *out, uint8_t *data,
+                                     char *low, size_t lowcap)
+{
     size_t len, ndata, i;
     int upper = 0, lower = 0;
 
@@ -228,7 +242,7 @@ kw_codex32_err kw_codex32_decode(const char *s, kw_codex32 *out)
 
     for (i = 0; i < 6; i++) if (len == VALID_LENGTHS[i]) break;
     if (i == 6) return KW_CODEX32_LENGTH;
-    if (len >= sizeof low) return KW_CODEX32_LENGTH;
+    if (len >= lowcap) return KW_CODEX32_LENGTH;
 
     for (i = 0; i < len; i++) {
         unsigned char c = (unsigned char)s[i];
@@ -264,7 +278,6 @@ kw_codex32_err kw_codex32_decode(const char *s, kw_codex32 *out)
     memset(out, 0, sizeof *out);
     out->nsym = ndata - (is_long(ndata) ? CHECK_LONG : CHECK_SHORT);
     memcpy(out->sym, data, out->nsym);
-    kw_secure_zero(data, sizeof data);
     return KW_CODEX32_OK;
 }
 

@@ -177,6 +177,16 @@ int main(void)
     }
     if (!kw_ec_start()) { fprintf(stderr, "FAIL: ec restart\n"); return 1; }
 
+    /* depth is one byte: a child of depth 255 would serialize as depth 0 */
+    {
+        kw_bip32_key deep = m, child;
+        deep.depth = 255;
+        if (kw_bip32_ckd_priv(&deep, 0, &child))
+            { fprintf(stderr, "FAIL: a child past depth 255\n"); return 1; }
+        if (kw_bip32_neuter(&deep, &deep) && kw_bip32_ckd_pub(&deep, 0, &child))
+            { fprintf(stderr, "FAIL: a public child past depth 255\n"); return 1; }
+    }
+
     printf("bip32 ok: vector 1 (m, m/0', m/0'/1), path parse, priv/pub agreement, round trip,\n"
            "  16 invalid keys from vector 5 and a foreign version refused, an index past\n  2^31-1 and an invalid parent refused,\n"
            "  and every public-key operation refuses with no curve context\n");

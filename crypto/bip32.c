@@ -58,6 +58,8 @@ int kw_bip32_from_seed(const uint8_t *seed, size_t seedlen,
 
 int kw_bip32_ckd_priv(const kw_bip32_key *parent, uint32_t index, kw_bip32_key *out)
 {
+    /* depth is one byte in the serialization */
+    if (parent && parent->depth == 255) return 0;
     if (!parent->is_private) return 0;
     /* The parent has to be a key before a failed tweak can mean "that index is
        unusable, take the next one". Without this, an invalid parent or a curve
@@ -127,6 +129,7 @@ int kw_bip32_ckd_priv(const kw_bip32_key *parent, uint32_t index, kw_bip32_key *
 
 int kw_bip32_ckd_pub(const kw_bip32_key *parent, uint32_t index, kw_bip32_key *out)
 {
+    if (parent && parent->depth == 255) return 0;
     if (index >= KW_BIP32_HARDENED) return 0;         /* impossible without the secret */
 
     /* Same reason as the private side: an off-curve parent, or no curve context,
