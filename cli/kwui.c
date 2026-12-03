@@ -82,8 +82,19 @@ static void h160_to_spk(const uint8_t h160[20], uint8_t spk[25])
 static struct termios kwui_tty_saved;
 static volatile sig_atomic_t kwui_tty_off = 0;
 
+/* The terminal as the shell left it, and whether the screen has been entered. */
+static struct termios g_saved;
+static volatile sig_atomic_t g_raw = 0;
+
 static void kwui_tty_restore(int sig)
 {
+    if (g_raw) {
+        /* cooked terminal, cursor back, primary screen */
+        static const char leave[] = "\033[?25h\033[?1049l";
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_saved);
+        if (write(STDOUT_FILENO, leave, sizeof leave - 1) < 0) { /* nothing to do */ }
+        g_raw = 0; kwui_tty_off = 0;
+    }
     if (kwui_tty_off) { tcsetattr(STDIN_FILENO, TCSAFLUSH, &kwui_tty_saved); kwui_tty_off = 0; }
     signal(sig, SIG_DFL);
     raise(sig);
@@ -100,7 +111,9 @@ static char *ask_pass(void)
     fprintf(stderr, "passphrase: ");
     if (tty && tcgetattr(STDIN_FILENO, &kwui_tty_saved) != 0) tty = 0;
     if (tty) {
-        quiet = kwui_tty_saved;
+        /* From the cooked state when the screen is raw, so the terminal edits
+           the line and a backspace is not a passphrase byte. */
+        quiet = g_raw ? g_saved : kwui_tty_saved;
         quiet.c_lflag &= ~(tcflag_t)ECHO;
         kwui_tty_off = 1;
         signal(SIGINT, kwui_tty_restore);
@@ -127,8 +140,10 @@ static char *ask_pass(void)
     if (tty) {
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &kwui_tty_saved);
         kwui_tty_off = 0;
-        signal(SIGINT, SIG_DFL);
-        signal(SIGTERM, SIG_DFL);
+        if (!g_raw) {
+            signal(SIGINT, SIG_DFL);
+            signal(SIGTERM, SIG_DFL);
+        }
         fprintf(stderr, "\n");
     }
     /* An empty line opens a keystore sealed with one, which 0.2.5 wrote. kw
@@ -209,9 +224,6 @@ static int build_rows(const kw_chainparams *cp, const uint8_t seed[64], int gap,
     return n;
 }
 
-static struct termios g_saved;
-static int g_raw = 0;
-
 static void screen_leave(void)
 {
     if (g_raw) tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_saved);
@@ -225,7 +237,12 @@ static void screen_enter(void)
         struct termios raw = g_saved;
         raw.c_lflag &= ~(tcflag_t)(ECHO | ICANON);
         raw.c_cc[VMIN] = 1; raw.c_cc[VTIME] = 0;
-        if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0) g_raw = 1;
+        if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0) {
+            g_raw = 1;
+            signal(SIGINT, kwui_tty_restore);
+            signal(SIGTERM, kwui_tty_restore);
+            signal(SIGHUP, kwui_tty_restore);
+        }
     }
     printf("\033[?1049h\033[?25l");            /* alternate screen, hide cursor */
 }

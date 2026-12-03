@@ -503,9 +503,26 @@ static size_t to_spk(const kw_chainparams *cp, const char *s, uint8_t out[64])
     return 0;
 }
 
+/* One clock per reply, started at its first byte. SO_SNDTIMEO bounds a single
+   write, and a reader taking a byte at a time kept every write succeeding. */
+#define KWD_REPLY_MS 10000
+static long g_reply_until;
+
 static int write_all(int fd, const char *b, size_t n)
 {
-    while (n) { ssize_t w = write(fd, b, n); if (w <= 0) { if (w < 0 && errno == EINTR) continue; return 0; } b += w; n -= (size_t)w; }
+    if (!g_reply_until) g_reply_until = kwd_now_ms() + KWD_REPLY_MS;
+    while (n) {
+        struct pollfd pf = { fd, POLLOUT, 0 };
+        long left = g_reply_until - kwd_now_ms();
+        if (left <= 0) return 0;
+        int pr = poll(&pf, 1, (int)left);
+        if (pr < 0) { if (errno == EINTR) continue; return 0; }
+        if (pr == 0) return 0;
+        ssize_t w = send(fd, b, n, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (w < 0) { if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue; return 0; }
+        if (w == 0) return 0;
+        b += w; n -= (size_t)w;
+    }
     return 1;
 }
 
@@ -532,12 +549,18 @@ static int cff_one(void *ctx, uint32_t height, const uint8_t *filter, size_t fle
     int k = snprintf(head, sizeof head, "%u ", height);
     if (k <= 0 || !write_all(o->fd, head, (size_t)k)) { o->broken = 1; return 0; }
 
-    /* hex straight out, two characters at a time, so a filter never needs a
-       buffer of its own on this side */
+    /* hex through a fixed block, so a filter costs a write per 2 KiB and not
+       one per byte */
+    char blk[4096];
+    size_t bn = 0;
     for (size_t i = 0; i < flen; i++) {
         static const char x[] = "0123456789abcdef";
-        char b[2] = { x[filter[i] >> 4], x[filter[i] & 15] };
-        if (!write_all(o->fd, b, 2)) { o->broken = 1; return 0; }
+        blk[bn++] = x[filter[i] >> 4];
+        blk[bn++] = x[filter[i] & 15];
+        if (bn == sizeof blk || i + 1 == flen) {
+            if (!write_all(o->fd, blk, bn)) { o->broken = 1; return 0; }
+            bn = 0;
+        }
     }
     if (!write_all(o->fd, "\n", 1)) { o->broken = 1; return 0; }
     o->wrote++;
@@ -813,6 +836,7 @@ static void serve_cfheaders(const kw_chainparams *cp, const char *filters_path,
 static void handle(const kw_chainparams *cp, kw_headerstore *s,
                    const char *filters_path, const char *line, int fd)
 {
+    g_reply_until = 0;              /* each request's reply has its own clock */
     g_req_until = kwd_now_ms() + KWD_SYNC_BUDGET_MS;
     char reply[256];
     char buf[512]; snprintf(buf, sizeof buf, "%s", line);
@@ -1131,6 +1155,7 @@ int main(int argc, char **argv)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
         struct timespec t0;
         clock_gettime(CLOCK_MONOTONIC, &t0);
+        g_reply_until = 0;
 
         char line[512]; size_t n = 0;
         int complete = 0;
